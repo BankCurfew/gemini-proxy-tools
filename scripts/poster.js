@@ -363,6 +363,8 @@ process.on('exit', (code) => {
 let _createdPages = [];
 // T3014: how long a send / attach waits for ChatGPT's late-mounting composer (POSTER_COMPOSER_WAIT_MS = tests)
 const COMPOSER_WAIT_MS = Number(process.env.POSTER_COMPOSER_WAIT_MS) || 45000;
+// T4932: how long attach waits for one file's process_upload_stream 200 (POSTER_ATTACH_WAIT_MS = tests)
+const ATTACH_WAIT_MS = Number(process.env.POSTER_ATTACH_WAIT_MS) || 60000;
 // T2801 (designer 8 Oct 16:3x, "hangs at connect, no output in 40 s"): during a VideoEditor render the CDP websocket
 // attach stalls (dev probe: puppeteer.connect no answer in 60 s while /json/version answered in 2 ms). protocolTimeout
 // does not cover the attach, so give connect + pages() a deadline and fail as TAB BUSY (exit 75, nothing sent).
@@ -1003,7 +1005,23 @@ async function attachFiles(page, files) {
   const input = await page.$('form input[type="file"][accept="image/*"]') || await page.$('form input[type="file"]');
   if (!input) { console.error(`🚫 attach: no file input in the composer after ${Math.round(COMPOSER_WAIT_MS / 1000)} s (chat still loading, or ChatGPT changed the composer)`); return false; }
   let processed = 0;
-  const onRes = (r) => { if (r.url().includes('/backend-api/files/process_upload_stream') && r.status() === 200) processed++; };
+  // T4932: an upload is 3 legs: POST /backend-api/files (create) → PUT <cdn>/raw (bytes) → POST .../process_upload_stream.
+  // Each leg seen is kept per file, so a stall says which leg it stopped at (the bare "0/2" said nothing, 2 Dec).
+  let legs = [];
+  const leg = (r) => {
+    const u = r.url().replace(/\?.*$/, '');
+    if (/\/backend-api\/files\/process_upload_stream$/.test(u)) return 'process_upload_stream';
+    if (/\/backend-api\/files$/.test(u)) return 'files';
+    if (/\/raw$/.test(u) && r.method() === 'PUT') return 'PUT';
+    return null;
+  };
+  const onReq = (r) => { const l = leg(r); if (l) legs.push(`${l} sent`); };
+  const onRes = (r) => {
+    const l = leg(r.request());
+    if (l) legs.push(`${l} ${r.status()}`);
+    if (l === 'process_upload_stream' && r.status() === 200) processed++;
+  };
+  page.on('request', onReq);
   page.on('response', onRes);
   try {
     const names = files.map((f) => path.basename(f));
@@ -1012,8 +1030,9 @@ async function attachFiles(page, files) {
     for (let k = 0; k < files.length; k++) {
       const inp = k === 0 ? input : (await page.$('form input[type="file"][accept="image/*"]') || await page.$('form input[type="file"]'));
       if (!inp) { console.error(`🚫 attach: file input gone after ${k}/${files.length} uploads`); return false; }
+      legs = [];
       await inp.uploadFile(await browserPath(page, files[k]));
-      const deadline = Date.now() + 60000;
+      const deadline = Date.now() + ATTACH_WAIT_MS;
       while (Date.now() < deadline) {
         const failed = await page.evaluate(() => {
           const box = document.querySelector('[data-composer-attachments]');
@@ -1023,11 +1042,20 @@ async function attachFiles(page, files) {
         if (processed >= k + 1) break;
         await sleep(500);
       }
-      if (processed < k + 1) { console.error(`🚫 attach: ${processed}/${files.length} uploads finished after 60s`); return false; }
+      if (processed < k + 1) {
+        const vis = await page.evaluate(() => document.visibilityState).catch(() => '?');
+        const done = new Set(legs.map((x) => x.split(' ')[0]));
+        const seen = ['files', 'PUT', 'process_upload_stream'].map((l) => done.has(l) ? legs.filter((x) => x.startsWith(l + ' ')).pop() : `${l}: none`);
+        console.error(`🚫 attach: ${processed}/${files.length} uploads finished after ${Math.round(ATTACH_WAIT_MS / 1000)}s`);
+        console.error(legs.length
+          ? `   stalled on ${names[k]} · ${seen.join(' → ')} · tab visibility=${vis}`
+          : `   stalled on ${names[k]} · no upload request left the page (the input did not take the file) · tab visibility=${vis}`);
+        return false;
+      }
     }
     for (const n of names) console.log(`[attach] uploaded ${n}`);
     return true;
-  } finally { page.off('response', onRes); }
+  } finally { page.off('request', onReq); page.off('response', onRes); }
 }
 
 async function attachCmd(page, args) {
