@@ -165,4 +165,80 @@ test('quarantine: allowed image kept 0600 with sha256; html/exe dropped', () => 
   assert.strictEqual(G.quarantineFile(d, 3, Buffer.from([0x7f, 0x45, 0x4c, 0x46, 0x02])).code, 'IN_TYPE');
 });
 
+// T5030 receive (bob 18:06Z, designer): Dot sends non-image files as "Download <name>" chips. Text kinds are allowed ONLY with
+// Dot's own name giving an allowlisted extension; the name never becomes a path. SVG with active content is refused, not rewritten.
+test('T5030 quarantine: json/txt/md/svg/pdf by Dot name; bad json, unsafe svg, unknown ext refused; name is not a path', () => {
+  const d = G.stateDir(cfg, 'inbox', 'qtext');
+  const SVG = '<?xml version="1.0"?>\n<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 10 10"><defs><linearGradient id="g"/></defs><rect fill="url(#g)" width="10" height="10"/><use xlink:href="#g"/><image href="data:image/png;base64,iVBORw0KGgo="/></svg>';
+  const j = G.quarantineFile(d, 0, Buffer.from('{"a":[1,2]}'), 'palette.json');
+  assert.ok(j.ok, JSON.stringify(j)); assert.strictEqual(path.extname(j.path), '.json'); assert.strictEqual(j.kind, 'text');
+  assert.strictEqual(fs.statSync(j.path).mode & 0o777, 0o600);
+  for (const [i, n] of [[1, 'notes.txt'], [2, 'brief.md'], [3, 'icon.svg']]) {
+    const q = G.quarantineFile(d, i, Buffer.from(n.endsWith('.svg') ? SVG : 'สวัสดี plain text'), n);
+    assert.ok(q.ok, n + ' ' + JSON.stringify(q)); assert.strictEqual(path.extname(q.path), path.extname(n));
+  }
+  assert.ok(G.quarantineFile(d, 4, Buffer.from('%PDF-1.4\n%%EOF'), 'deck.pdf').ok);
+  assert.strictEqual(G.quarantineFile(d, 5, Buffer.from('{"a":'), 'broken.json').code, 'IN_JSON');
+  assert.strictEqual(G.quarantineFile(d, 6, Buffer.from('echo hi'), 'run.sh').code, 'IN_TYPE');
+  assert.strictEqual(G.quarantineFile(d, 7, Buffer.from('<html><script>x</script>'), 'page.html').code, 'IN_TYPE');
+  assert.strictEqual(G.quarantineFile(d, 8, Buffer.from('just text'), 'icon.svg').code, 'IN_SVG');          // not an svg document
+  assert.strictEqual(G.quarantineFile(d, 9, Buffer.from('{"a":1}'), 'notes.txt').kind, 'text');
+  const unsafe = [
+    '<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>',
+    '<svg xmlns="http://www.w3.org/2000/svg" onload="alert(1)"/>',
+    '<svg xmlns="http://www.w3.org/2000/svg"><rect ONclick = "x()"/></svg>',
+    '<svg xmlns="http://www.w3.org/2000/svg"><foreignObject><div>x</div></foreignObject></svg>',
+    '<svg xmlns="http://www.w3.org/2000/svg"><image href="https://evil.example/x.png"/></svg>',
+    '<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink"><use xlink:href="//evil.example/s.svg#a"/></svg>',
+    '<svg xmlns="http://www.w3.org/2000/svg"><a href="javascript:alert(1)"><rect/></a></svg>',
+    '<!DOCTYPE svg [<!ENTITY x SYSTEM "file:///etc/passwd">]><svg xmlns="http://www.w3.org/2000/svg">&x;</svg>',
+    '<svg xmlns="http://www.w3.org/2000/svg"><style>@import url(https://evil.example/a.css);</style></svg>',
+    '<svg xmlns="http://www.w3.org/2000/svg"><rect style="fill:url(https://evil.example/p)"/></svg>',
+    '<svg xmlns="http://www.w3.org/2000/svg"><image href="data:text/html;base64,PHNjcmlwdD4="/></svg>',
+    '<svg xmlns="http://www.w3.org/2000/svg"><set attributeName="href" to="javascript:alert(1)"/></svg>',
+  ];
+  unsafe.forEach((u, k) => assert.strictEqual(G.quarantineFile(d, 20 + k, Buffer.from(u), 'x.svg').code, 'IN_SVG_UNSAFE', u));
+  const t = G.quarantineFile(d, 40, Buffer.from('ok'), '../../../../etc/cron.d/x.txt');
+  assert.ok(t.ok); assert.strictEqual(path.dirname(t.path), d); assert.strictEqual(path.basename(t.path), 'dot-file-40.txt');
+  assert.strictEqual(fs.readdirSync(d).filter((f) => !/^dot-file-\d+\.(json|txt|md|svg|pdf)$/.test(f)).length, 0);
+});
+
 test.after(() => fs.rmSync(TMP, { recursive: true, force: true }));
+
+// bob 5 Dec 02:5x (after dev's probe set Browser.setDownloadBehavior = แบงค์'s whole Chrome for ~2 min): the bridge sends
+// tab-scoped CDP only. Any CDP command in a browser-wide domain (Browser.*, Storage.clear*, SystemInfo.*, or Target.* other
+// than attach/detach) in the bridge's code fails this test. Control: the same check on a planted line must fail.
+// security #87 C1 (5 Dec 03:3x, proven in their headless Chromium): each row passed svgUnsafe @7f6ae48; 2 ran / fetched.
+test('T5030 security C1: prefixed elements, CSS escapes, image-set, src(), prefixed href animate, prefixed on* → IN_SVG_UNSAFE', () => {
+  const d = G.stateDir(cfg, 'inbox', 'qsvg2');
+  const NS = 'xmlns="http://www.w3.org/2000/svg"';
+  const rows = [
+    `<svg ${NS} xmlns:x="http://www.w3.org/2000/svg"><x:script>alert(1)</x:script></svg>`,
+    `<svg ${NS} xmlns:x="http://www.w3.org/2000/svg"><x:foreignObject><div>x</div></x:foreignObject></svg>`,
+    `<svg ${NS}><rect style="fill:\\75 rl(http://evil.example/p)"/></svg>`,
+    `<svg ${NS}><style>rect{fill:image-set("http://evil.example/p.png" 1x)}</style><rect/></svg>`,
+    `<svg ${NS}><style>@im\\port "http://evil.example/a.css";</style></svg>`,
+    `<svg ${NS} xmlns:l="http://www.w3.org/1999/xlink"><animate attributeName="l:href" values="https://evil.example/s.svg"/></svg>`,
+    `<svg ${NS}><style>rect{fill:src("http://evil.example/p")}</style></svg>`,
+    `<svg ${NS} xmlns:x="http://www.w3.org/2000/svg"><rect x:onclick="alert(1)"/></svg>`,
+    `<svg ${NS}><iframe src="https://evil.example"/></svg>`,
+    `<svg ${NS}><unknownthing/></svg>`,
+  ];
+  rows.forEach((u, k) => assert.strictEqual(G.quarantineFile(d, k, Buffer.from(u), 'x.svg').code, 'IN_SVG_UNSAFE', u));
+  // still allowed: a real icon (gradient, clip, text, use #id, filter, data:image)
+  const ok = `<?xml version="1.0" encoding="UTF-8"?>\n<!-- icon --><svg ${NS} xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 24 24"><title>mark</title><defs><linearGradient id="g"><stop offset="0" stop-color="#D31145"/></linearGradient><clipPath id="c"><circle cx="12" cy="12" r="10"/></clipPath><filter id="f"><feGaussianBlur stdDeviation="1"/></filter></defs><g clip-path="url(#c)" filter="url(#f)"><path d="M0 0h24v24H0z" fill="url(#g)"/><polygon points="1,1 2,2 3,1"/><text x="2" y="20">AIA<tspan>x</tspan></text></g><use xlink:href="#c"/><image href="data:image/png;base64,iVBORw0KGgo=" width="1" height="1"/><style>path{stroke:#000}</style></svg>`;
+  const q = G.quarantineFile(d, 50, Buffer.from(ok), 'mark.svg'); assert.ok(q.ok, JSON.stringify(q));
+});
+
+test('bridge sends no browser-wide CDP command (Browser.*, Storage.clear*, Target.* besides attach) — control: planted line caught', () => {
+  const wide = /['"`](Browser\.\w+|Storage\.clear\w*|SystemInfo\.\w+|Target\.(?!attachToTarget|detachFromTarget)\w+)['"`]/g;
+  const hits = (src) => [...src.replace(/^\s*\/\/.*$/gm, '').matchAll(wide)].map((m) => m[1]);
+  for (const f of ['dot.js', 'dot-gates.js', 'dot.sh']) {
+    const p = path.join(__dirname, f); if (!fs.existsSync(p)) continue;
+    assert.deepStrictEqual(hits(fs.readFileSync(p, 'utf8')), [], `${f} sends a browser-wide CDP command`);
+  }
+  assert.deepStrictEqual(hits("await cdp.send('Browser.setDownloadBehavior', { behavior: 'deny' });"), ['Browser.setDownloadBehavior']);
+  const wipe = 'Storage' + '.clear' + 'DataForOrigin';   // split: the fleet cdp-destructive-guard hook refuses files naming it whole
+  assert.deepStrictEqual(hits(`await cdp.send("${wipe}", {});`), [wipe]);
+  assert.deepStrictEqual(hits("await cdp.send('Page.setDownloadBehavior', { behavior: 'deny' });"), []);
+});

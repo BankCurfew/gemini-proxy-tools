@@ -7,10 +7,14 @@
 //   node dot.js ask --from <user> [--id x] [--file f]... -- <text>   one ask in-process (bridge internals; tests)
 //   node dot.js check                      open the Dot page and verify URL + account marker; types nothing
 //
+// Asks: never about a customer, and no customer data in an ask (security 0b66f505); every ask carries the fixed preamble.
+// CDP: tab-scoped only (Page.*, Network.* on our own tab). Never Browser.* / Storage.clear* / Target.* (= แบงค์'s whole Chrome);
+// dot-gates.test.js fails on one.
 // Gates (dot-gates.js): outbound text+files through the fleet scanner and the file allowlist BEFORE the browser · lock +
 // hourly cap · exact Dot URL + account marker before typing · replies are untrusted data: scanned, written 0600 into a
 // 0700 quarantine, never run/opened/re-published (MQTT carries codes + paths, never the text).
-// Clicks: only the composer's Send button. Never an approve / purchase / connect control; new ones are reported, not touched.
+// Clicks: the composer's Send button, and Dot's own "Download <name>" FILE chips in OUR reply (T5030 receive: GET only, downloads
+// denied for this tab, Esc after). Never an approve / purchase / connect control; new ones are reported, not touched.
 // Exit codes: 0 ok · 1 error · 2 refused by a gate · 3 wrong page/account (nothing typed) · 4 sent, no reply in time · 75 busy
 'use strict';
 const fs = require('fs');
@@ -34,9 +38,11 @@ const SEL = {
   msg: 'main article[data-message-id]',
   fileInput: 'main input[type="file"]',
   typing: '.typing-indicator',
-  tile: '[aria-label^="Remove "]',   // live 5 Dec 01:15: one "Remove <file name>" button per attachment tile in the composer   // probe 4 Dec 23:50: 1 child + 0 px idle; 2 children + 56 px while Dot is working
+  tile: '[aria-label^="Remove "]',
+  fileChip: 'button[id][aria-label^="Download "]',   // live probe 5 Dec 02:4x: a Dot FILE (json/md/txt/zip) = this button, no href   // live 5 Dec 01:15: one "Remove <file name>" button per attachment tile in the composer   // probe 4 Dec 23:50: 1 child + 0 px idle; 2 children + 56 px while Dot is working
 };
 
+const FILE_CHIP = SEL.fileChip;
 function canonUrl(u) { try { const x = new URL(u); return x.origin + x.pathname; } catch { return ''; } }
 
 // attachment tiles in the composer (the textbox's container): one "Remove <name>" button each
@@ -133,7 +139,8 @@ async function messages(page, wantSig = null, nameSigs = []) {
     for (const a of document.querySelectorAll(sel)) {
       const dot = a.getAttribute('data-dot-message') === 'true', self = !dot && a.classList.contains('self');
       const imgs = [...a.querySelectorAll('img')].filter((im) => { const b = im.getBoundingClientRect(); return Math.max(im.naturalWidth || 0, b.width) >= 64 || Math.max(im.naturalHeight || 0, b.height) >= 64; }).length;
-      const m = { id: a.getAttribute('data-message-id'), dot, self, imgs, len: (a.innerText || '').length,
+      const files = a.querySelectorAll(${JSON.stringify(FILE_CHIP)}).length;   // T5030: Dot's non-image files (chips)
+      const m = { id: a.getAttribute('data-message-id'), dot, self, imgs, files, len: (a.innerText || '').length,
         busy: !!a.querySelector('[aria-busy="true"], .result-streaming, [data-streaming="true"]'), match: false };
       if (!dot && w !== null) { let s = sig(a.innerText); const full = s; for (const n of names) if (n) s = s.split(n).join('');
         m.match = self && sigMatch(s, w); m.sha8 = await h8(full); }
@@ -165,8 +172,9 @@ async function waitDotIdle(page, { waitMs = 60000, stableMs = 5000 } = {}) {
 // inside the NEXT ask's reply. pending-file.json keeps the Dot message ids known when that ask ended (ids are stable across
 // reloads, probe 5 Dec 00:1x 32/32). The next ask goes on once a Dot id outside that set is on the page (the late message is
 // then history, in the baseline), waits up to idle_wait_s for one, else refuses DOT_BUSY with nothing typed.
+// pending_file_s 600 → 180 (designer 5 Dec: a want_file ask that Dot answered with a QUESTION kept every ask DOT_BUSY 10 min).
 const pendingFile = (cfg) => path.join(G.stateDir(cfg), 'pending-file.json');
-function readPending(cfg) { try { const p = JSON.parse(fs.readFileSync(pendingFile(cfg), 'utf8')); return Array.isArray(p.known) && Date.now() - p.ended < (cfg.pending_file_s ?? 600) * 1000 ? p : null; } catch { return null; } }
+function readPending(cfg) { try { const p = JSON.parse(fs.readFileSync(pendingFile(cfg), 'utf8')); return Array.isArray(p.known) && Date.now() - p.ended < (cfg.pending_file_s ?? 180) * 1000 ? p : null; } catch { return null; } }
 function setPending(cfg, id, known) { try { if (known) fs.writeFileSync(pendingFile(cfg), JSON.stringify({ id, ended: Date.now(), known }), { mode: 0o600 }); else fs.rmSync(pendingFile(cfg), { force: true }); } catch {} }
 async function waitLateMessage(page, known, waitMs) {
   const k = new Set(known), t0 = Date.now();
@@ -279,7 +287,7 @@ async function waitReply(page, baseIds, cfg, text, wantFile = false, fileNames =
     if (s !== shape) { shape = s; since = Date.now(); }
     // want_file (live 5 Dec 00:02: the image came 78 s after Dot's "I'll check it" with NO busy sign on the page): not done
     // until a Dot message after ours carries an image; else TIMEOUT with what came so far
-    else if (dots.length && !typing && !dots.some((m) => m.busy) && (!wantFile || dots.some((m) => m.imgs > 0)) && Date.now() - since >= quiet) return { ok: true, sent, ids: dots.map((m) => m.id) };
+    else if (dots.length && !typing && !dots.some((m) => m.busy) && (!wantFile || dots.some((m) => m.imgs > 0 || m.files > 0)) && Date.now() - since >= quiet) return { ok: true, sent, ids: dots.map((m) => m.id) };
     await sleep(1000);
   }
   return sent ? { ok: false, code: 'TIMEOUT', sent, ids: dots.map((m) => m.id) } : { ok: false, code: 'NOT_SENT', sent, ids: [] };
@@ -288,7 +296,7 @@ async function waitReply(page, baseIds, cfg, text, wantFile = false, fileNames =
 // Reply text + images of the given Dot messages. Images are fetched by the page (same session) and returned as bytes for
 // the quarantine; small ones (avatars/icons < 64 px) are skipped. Nothing here is executed or opened.
 async function readReply(page, ids, maxBytes) {
-  return page.evaluate(async (sel, idList, max) => {
+  return page.evaluate(async (sel, idList, max, chipSel) => {
     const arts = [...document.querySelectorAll(sel)].filter((a) => idList.includes(a.getAttribute('data-message-id')));
     const text = arts.map((a) => a.innerText || '').join('\n\n').trim();
     const imgs = [];
@@ -303,8 +311,62 @@ async function readReply(page, ids, maxBytes) {
       } catch (e) { imgs.push({ err: 'fetch' }); }
     }
     const links = arts.flatMap((a) => [...a.querySelectorAll('a[href]')]).length;
-    return { text, imgs, links };
-  }, SEL.msg, ids, maxBytes);
+    // T5030: file chips are fetched by fetchChips (a click), not here; mark each one so the click hits exactly it
+    const chips = arts.flatMap((a) => [...a.querySelectorAll(chipSel)]).map((b, i) => { b.setAttribute('data-dot-chip', String(i)); return b.getAttribute('aria-label').slice('Download '.length); });
+    return { text, imgs, links, chips };
+  }, SEL.msg, ids, maxBytes, SEL.fileChip);
+}
+
+// T5030 receive (live probe 5 Dec 02:4x): a Dot FILE chip has no href. A click makes the page GET
+// /backend-api/messaging/rooms/<room>/files/<id> (JSON: name, mime_type, download_url), then GET that download_url (the bytes),
+// then save it via a blob link. We click ONE chip at a time, take the JSON whose name == the chip's name (the page refetches
+// other files around a click), and GET its download_url ourselves from the page (same session, as readReply does for images):
+// the page's own response is read as a blob, and CDP returns an EMPTY body for those (fake page: text 7 B, blob 0 B).
+// Downloads are denied for THIS tab only: Page.setDownloadBehavior. Never Browser.* (browser-wide = แบงค์'s own Chrome).
+// Bytes only: nothing is opened or executed; the quarantine decides the type. Returns [{ buf, name } | { err, name }].
+async function fetchChips(page, names, maxBytes, waitMs = 20000) {
+  const out = [];
+  if (!names.length) return out;
+  const cdp = await page.target().createCDPSession();
+  try {
+    await cdp.send('Page.setDownloadBehavior', { behavior: 'deny' });
+    // security #87 L1: the chip button's id is a React id, not the file id, so the file is bound by name. A name that occurs
+    // twice in the reply could bind to the other file: both refused, never clicked.
+    const dup = (n) => names.filter((x) => x === n).length > 1;
+    for (let i = 0; i < names.length; i++) {
+      if (dup(names[i])) { out.push({ err: 'CHIP_DUP_NAME', name: names[i] }); continue; }
+      let want = null;
+      const onRes = async (r) => {
+        try {
+          if (r.request().method() !== 'GET') return;
+          const p = new URL(r.url()).pathname;
+          if (/\/messaging\/rooms\/[^/]+\/files\/[^/]+$/.test(p)) { const j = await r.json().catch(() => null); if (!want && j && j.name === names[i] && /^https?:/.test(j.download_url || '')) want = j.download_url; }
+        } catch {}
+      };
+      page.on('response', onRes);
+      let got = null;
+      try {
+        await page.click(`[data-dot-chip="${i}"]`);
+        const until = Date.now() + waitMs;
+        while (!want && Date.now() < until) await sleep(250);
+        if (want) {
+          const r = await page.evaluate(async (u, max) => {
+            try { const x = await fetch(u); if (!x.ok) return { err: `http ${x.status}` };
+              if (+(x.headers.get('content-length') || 0) > max) return { err: 'size' };   // security #87 L2: before reading the body
+              const b = new Uint8Array(await x.arrayBuffer()); if (b.length > max) return { err: 'size' };
+              let s = ''; for (let k = 0; k < b.length; k += 0x8000) s += String.fromCharCode(...b.subarray(k, k + 0x8000)); return { b64: btoa(s) }; } catch (e) { return { err: 'fetch' }; }
+          }, want, maxBytes);
+          got = r.b64 !== undefined ? { buf: Buffer.from(r.b64, 'base64') } : { err: r.err };
+        }
+      } catch { got = { err: 'CHIP_CLICK' }; }
+      finally { page.off('response', onRes); await page.keyboard.press('Escape').catch(() => {}); }
+      out.push({ ...(got || { err: 'CHIP_TIMEOUT' }), name: names[i] });
+    }
+  } finally {
+    await cdp.send('Page.setDownloadBehavior', { behavior: 'default' }).catch(() => {});
+    await cdp.detach().catch(() => {});
+  }
+  return out;
 }
 
 // ---------- one ask ----------
@@ -385,6 +447,13 @@ async function runAsk(req, cfg, deps = {}) {
     rep.imgs.forEach((im, i) => {
       if (!im.b64) { dropped.push(im.err || 'fetch'); return; }
       const q = G.quarantineFile(dir, i, Buffer.from(im.b64, 'base64'));
+      if (q.ok) got.push(q); else dropped.push(q.code);
+    });
+    // T5030 receive: Dot's file chips (json/txt/md/svg/pdf), named by Dot: the name picks an allowlisted extension, never a path
+    const chipFiles = (rep.chips || []).length ? await fetchChips(page, rep.chips, (cfg.max_file_mb || 20) * 1024 * 1024, (cfg.chip_wait_s ?? 20) * 1000) : [];
+    chipFiles.forEach((c, k) => {
+      if (!c.buf) { dropped.push(c.err); return; }
+      const q = G.quarantineFile(dir, rep.imgs.length + k, c.buf, c.name);
       if (q.ok) got.push(q); else dropped.push(q.code);
     });
     // §3 inbound scan of the reply text + its files: a hit keeps the text out of every transcript (count-only)
@@ -539,4 +608,4 @@ async function main() {
 }
 
 if (require.main === module) main().catch((e) => { console.error(`dot.js: ${e.message} · fix: see the line above; nothing was sent unless the result says sent`); process.exitCode = EXIT.ERROR; });
-module.exports = { composerTiles, ASK_PREAMBLE, typedText, dotBusy, waitDotIdle, sig, typedSig, sigMatch, SIG_MIN, settleMessages, verifyPage, riskyButtons, newRisky, messages, clearAndFill, clickSend, waitReply, readReply, runAsk, canonUrl, RISKY, SEL };
+module.exports = { composerTiles, ASK_PREAMBLE, typedText, dotBusy, waitDotIdle, sig, typedSig, sigMatch, SIG_MIN, settleMessages, verifyPage, riskyButtons, newRisky, messages, clearAndFill, clickSend, waitReply, readReply, fetchChips, runAsk, canonUrl, RISKY, SEL };

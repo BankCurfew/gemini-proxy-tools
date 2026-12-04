@@ -62,6 +62,15 @@ const PAGE = (avatar) => `<!doctype html><html><body>
     if (sc.busyAtLoad < 1e9) { add(true, 'late answer to an earlier ask'); typing(false); } });
   // T5030 live 4 Dec: the real Dot thread renders its history ~1 s AFTER the composer is ready
   fetch('/scenario').then((r) => r.json()).then((sc) => { if (sc.lateHistory) setTimeout(() => { for (let i = 0; i < sc.lateHistory; i++) add(true, 'old history bubble ' + i); }, sc.lateMs || 1500); });
+  // live probe 5 Dec 02:4x: a Dot FILE = <button id aria-label="Download <name>">; a click fetches
+  // /backend-api/messaging/rooms/<room>/files/<file id> (JSON: name, mime_type, download_url), then the download_url raw,
+  // then saves it through a blob link. The real page also refetches OTHER files around the click (sc.chipDecoy).
+  document.addEventListener('click', async (e) => { const b = e.target.closest && e.target.closest('button[data-file]'); if (!b) return;
+    window.__clicks.push('chip'); const sc = await (await fetch('/scenario')).json();
+    if (sc.chipDecoy) fetch('/backend-api/messaging/rooms/r1/files/decoy').then((r) => r.json()).then((j) => fetch(j.download_url));
+    const r = await fetch('/backend-api/messaging/rooms/r1/files/' + b.dataset.file); if (!r.ok) return;
+    const j = await r.json(); const blob = await (await fetch(j.download_url)).blob();
+    const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = j.name; document.body.appendChild(a); a.click(); a.remove(); });
   document.querySelector('[aria-label=Send]').onclick = async () => {
     window.__clicks.push('Send');
     const raw = box.innerText; box.innerHTML = '';
@@ -94,6 +103,14 @@ async function start() {
   let port;
   const server = http.createServer((req, res) => {
       if (req.url === '/backend-api/messaging/rooms/r1/files' && req.method === 'POST') { req.resume(); res.statusCode = scenario.uploadStatus || 200; res.setHeader('content-type', 'application/json'); return res.end('{"ok":true}'); }
+      // T5030 chips: scenario.files = { <id>: { name, body } } (+ 'decoy' = a png); unknown id → 404 (the chip never resolves)
+      { const m = req.url.match(/^\/backend-api\/messaging\/rooms\/r1\/files\/([\w-]+)$/); if (m && req.method === 'GET') {
+        const f = m[1] === 'decoy' ? { name: 'decoy.png' } : (scenario.files || {})[m[1]]; if (!f) { res.statusCode = 404; return res.end('{}'); }
+        res.setHeader('content-type', 'application/json');
+        return res.end(JSON.stringify({ id: m[1], file_id: m[1], status: 'success', permission_set: {}, name: f.name, mime_type: 'text/plain', image_metadata: null, download_url: `http://127.0.0.1:${port}/files/${m[1]}-0000/raw?sig=x` })); } }
+      { const m = req.url.match(/^\/files\/([\w-]+)-0000\/raw/); if (m) { const f = (scenario.files || {})[m[1]];
+        if (m[1] === 'decoy') { res.setHeader('content-type', 'image/png'); return res.end(PNG); }
+        if (!f) { res.statusCode = 404; return res.end('no'); } res.setHeader('content-type', 'text/plain'); return res.end(f.body); } }
       if (req.url === '/sent' && req.method === 'POST') { let b = ''; req.on('data', (d) => { b += d; }); return req.on('end', () => { sends.push(JSON.parse(b || '[]')); res.end('ok'); }); }
       if (req.url === '/scenario') { res.setHeader('content-type', 'application/json'); return res.end(JSON.stringify(scenario)); }
       if (req.url === '/avatars/pv.png' || req.url === '/img/poster.png') { res.setHeader('content-type', 'image/png'); return res.end(PNG); }
