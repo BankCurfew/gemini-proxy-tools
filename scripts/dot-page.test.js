@@ -389,3 +389,55 @@ test('T5030 composer still has tiles after the fresh load → COMPOSER_DIRTY, no
   assert.strictEqual(r.result.code, 'COMPOSER_DIRTY', JSON.stringify(r.result)); assert.strictEqual(r.exit, 3);
   assert.strictEqual(r.page.state.inputs, 0); assert.strictEqual(fake.sends.length, n0);
 });
+
+// ---------- T5030 receive: Dot FILE chips (live probe 5 Dec 02:4x: <button id aria-label="Download <name>">) ----------
+const chip = (id, name) => `<button id="_r_${id}_" type="button" aria-label="Download ${name}" data-file="${id}"></button>`;
+const SAFE_SVG = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 4 4"><rect width="4" height="4" fill="#D31145"/></svg>';
+
+test('T5030 receive: json + svg + txt chips → quarantined 0600 by Dot name ext, bodies byte-exact; a background decoy file is not taken', { skip }, async () => {
+  clearPending();
+  const files = { f1: { name: 'palette.json', body: '{"red":"#D31145"}' }, f2: { name: 'mark.svg', body: SAFE_SVG }, f3: { name: 'notes.txt', body: 'สีหลัก แดง' } };
+  setScenario({ chipDecoy: true, files, replies: [`Here are the files ${chip('f1', 'palette.json')} ${chip('f2', 'mark.svg')} ${chip('f3', 'notes.txt')}`] });
+  const r = await ask('send me the palette as json, svg and txt');
+  assert.strictEqual(r.result.code, 'OK', JSON.stringify(r.result));
+  assert.strictEqual(r.result.files_in.length, 3, JSON.stringify(r.result));
+  const byExt = Object.fromEntries(r.result.files_in.map((f) => [path.extname(f.path), f]));
+  for (const f of Object.values(files)) {
+    const q = byExt[path.extname(f.name)]; assert.ok(q, f.name);
+    assert.strictEqual(q.sha256, G.sha256(Buffer.from(f.body))); assert.strictEqual(fs.statSync(q.path).mode & 0o777, 0o600);
+  }
+  assert.deepStrictEqual(r.result.files_dropped, []);
+  assert.strictEqual(r.page.state.clicks.filter((c) => c === 'chip').length, 3);
+});
+
+test('T5030 receive: unsafe svg, broken json, unknown type and a chip that never resolves → dropped with codes, nothing saved for them', { skip }, async () => {
+  clearPending();
+  const files = { u1: { name: 'x.svg', body: '<svg xmlns="http://www.w3.org/2000/svg" onload="alert(1)"/>' }, u2: { name: 'b.json', body: '{"a":' }, u3: { name: 'run.sh', body: 'echo hi' } };
+  setScenario({ files, replies: [`files ${chip('u1', 'x.svg')} ${chip('u2', 'b.json')} ${chip('u3', 'run.sh')} ${chip('gone', 'lost.txt')}`] });
+  const r = await ask('send the broken set of files please', { cfg: { chip_wait_s: 3 } });
+  assert.strictEqual(r.result.code, 'OK', JSON.stringify(r.result));
+  assert.strictEqual(r.result.files_in.length, 0, JSON.stringify(r.result));
+  assert.deepStrictEqual([...r.result.files_dropped].sort(), ['CHIP_TIMEOUT', 'IN_JSON', 'IN_SVG_UNSAFE', 'IN_TYPE']);
+  assert.deepStrictEqual(fs.readdirSync(path.dirname(r.result.reply_file)).sort(), ['reply.txt', 'result.json']);
+});
+
+test('T5030 receive: --want-file is satisfied by a FILE chip alone (no <img>) that Dot posts after a silent promise', { skip }, async () => {
+  clearPending();
+  setScenario({ files: { j1: { name: 'brief.json', body: '{"ok":true}' } }, replies: ['I will make the json and send it.'], promise: { silent: true, workMs: 4000, late: `Done ${chip('j1', 'brief.json')}` } });
+  const r = await ask('make the brief json and send it as a file', { want_file: true });
+  assert.strictEqual(r.result.code, 'OK', JSON.stringify(r.result));
+  assert.strictEqual(r.result.files_in.length, 1, JSON.stringify(r.result)); assert.strictEqual(path.extname(r.result.files_in[0].path), '.json');
+  assert.ok(!fs.existsSync(path.join(cfg.state_dir, 'pending-file.json')), 'pending left after a delivered chip');
+});
+
+test('T5030: pending file guard default is 180 s (designer: DOT_BUSY for 10 min after a question reply) — 200 s old = gone, 100 s old = still owed', { skip }, async () => {
+  clearPending(); fs.mkdirSync(cfg.state_dir, { recursive: true });
+  const pend = (agoS) => fs.writeFileSync(path.join(cfg.state_dir, 'pending-file.json'), JSON.stringify({ id: 'earlier', ended: Date.now() - agoS * 1000, known: ['m-hist'] }));
+  pend(200); setScenario({ replies: ['fresh answer'] });
+  const a = await ask('a question after an old missed file', { cfg: { idle_wait_s: 10 } });   // > waitDotIdle's 5 s stable window
+  assert.strictEqual(a.result.code, 'OK', JSON.stringify(a.result));
+  pend(100);
+  const b = await ask('a question while the file is still owed', { cfg: { idle_wait_s: 10 } });
+  assert.strictEqual(b.result.code, 'DOT_BUSY', JSON.stringify(b.result)); assert.strictEqual(b.result.pending, 'earlier', 'refused by the pending guard, not the idle wait');
+  clearPending();
+});

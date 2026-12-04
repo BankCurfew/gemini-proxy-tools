@@ -3,7 +3,8 @@
 //   §1 outbound: text + every file through the fleet pre-push scanner (one gate, two callers: the real
 //      Admin-Oracle/scripts/pre-push-scan.sh on a throwaway repo, never a copy of its patterns) · file allowlist by
 //      type + path + size, realpath, symlinks refused, deny list (security, ssh, claude, ψ, relay/dead-letter, .env)
-//   §3 inbound: the same scan on Dot's reply · downloads to a 0700 quarantine, magic-byte type check, sha256
+//   §3 inbound: the same scan on Dot's reply · downloads to a 0700 quarantine, magic-byte type check, sha256 · text files
+//      (json/txt/md/svg) only under Dot's own allowlisted file extension, json must parse, svg with active/external content refused
 //   §5 one request at a time (lock), per-hour cap, request ledger with codes/sha only (never the content)
 'use strict';
 const fs = require('fs');
@@ -196,13 +197,43 @@ function validateRequest(topicUser, msg, cfg) {
 
 // ---------- §3 inbound files: quarantine ----------
 // Writes a downloaded buffer into the request's 0700 quarantine dir only if its real type is allowed; never executable.
-function quarantineFile(dir, idx, buf) {
+// T5030 receive: text (valid UTF-8, no NUL) is allowed only when Dot's own file name (the chip's "Download <name>") ends in
+// an allowlisted extension; the name picks the extension and nothing else (saved as dot-file-<i>.<ext>, never as the name).
+// .json must parse · .svg must be an <svg> document with NO active or external content: refused, never rewritten.
+const TEXT_EXT = { txt: 'txt', md: 'md', json: 'json', svg: 'svg' };
+const SVG_DOC = /^\s*(<\?xml[^>]*\?>\s*)?(<!--[\s\S]*?-->\s*)*<svg[\s>/]/i;
+const SVG_UNSAFE = [
+  /<!DOCTYPE|<!ENTITY/i,                                   // entities = file/URL reads
+  /<\s*(script|foreignObject|iframe|embed|object|audio|video|link|meta|base|handler|listener)\b/i,
+  /[\s"'/]on[a-z]+\s*=/i,                                  // event attributes
+  /<\s*(set|animate)\b[^>]*attributeName\s*=\s*["']?(xlink:)?href/i,
+  /@import/i,
+];
+function svgUnsafe(text) {
+  // entities first (&#106;avascript:), so the checks see what a renderer would
+  const t = text.replace(/&#x([0-9a-f]+);?/gi, (_, h) => String.fromCodePoint(parseInt(h, 16))).replace(/&#(\d+);?/g, (_, d) => String.fromCodePoint(+d));
+  if (SVG_UNSAFE.some((re) => re.test(t))) return true;
+  if (/javascript:|vbscript:/i.test(t.replace(/[\s\x00-\x1f]+/g, ''))) return true;
+  const okRef = (v) => /^#/.test(v) || /^data:image\/(png|jpe?g|webp|gif);base64,/i.test(v);
+  for (const m of t.matchAll(/(?:xlink:)?href\s*=\s*("([^"]*)"|'([^']*)'|([^\s>]+))/gi)) if (!okRef((m[2] ?? m[3] ?? m[4] ?? '').trim())) return true;
+  for (const m of t.matchAll(/url\(\s*(["']?)([^)"']*)\1\s*\)/gi)) if (!okRef(m[2].trim())) return true;
+  return false;
+}
+function quarantineFile(dir, idx, buf, name) {
   const kind = magicType(buf);
-  const ext = { png: 'png', jpg: 'jpg', webp: 'webp', pdf: 'pdf' }[kind];
+  let ext;
+  if (kind === 'text') {
+    ext = TEXT_EXT[path.extname(String(name || '')).slice(1).toLowerCase()];
+    if (!ext) return { ok: false, code: 'IN_TYPE', size: buf.length };
+    const text = buf.toString('utf8');
+    if (ext === 'json') try { JSON.parse(text); } catch { return { ok: false, code: 'IN_JSON', size: buf.length }; }
+    if (ext === 'svg' && svgUnsafe(text)) return { ok: false, code: 'IN_SVG_UNSAFE', size: buf.length };
+    if (ext === 'svg' && !SVG_DOC.test(text)) return { ok: false, code: 'IN_SVG', size: buf.length };
+  } else ext = { png: 'png', jpg: 'jpg', webp: 'webp', pdf: 'pdf' }[kind];
   if (!ext) return { ok: false, code: 'IN_TYPE', size: buf.length };
   const f = path.join(dir, `dot-file-${idx}.${ext}`);
   fs.writeFileSync(f, buf, { mode: 0o600 });
   return { ok: true, path: f, kind, size: buf.length, sha256: sha256(buf) };
 }
 
-module.exports = { EXIT, TYPES, loadConfig, stateDir, sha256, magicType, deniedWhy, checkFile, inRoot, scan, printableRuns, takeLock, pidStart, ledgerAppend, capCheck, validateRequest, quarantineFile };
+module.exports = { EXIT, TYPES, loadConfig, stateDir, sha256, magicType, deniedWhy, checkFile, inRoot, scan, printableRuns, takeLock, pidStart, ledgerAppend, capCheck, validateRequest, quarantineFile, svgUnsafe };
