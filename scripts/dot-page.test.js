@@ -31,7 +31,7 @@ test.before(async () => {
   fake = await FAKE.start(); port = fake.port;
   if (CHROME) browser = await puppeteer.launch({ executablePath: CHROME, headless: true, args: ['--no-sandbox'] });
   cfg = {
-    ...G.loadConfig(), state_dir: path.join(TMP, 'state'), allowed_roots: [path.join(TMP, 'repos', '*', 'output')],
+    ...G.loadConfig(), state_dir: path.join(TMP, 'state'), user_roots: { 'dot-designer': [path.join(TMP, 'repos', 'Designer-Oracle', 'output')] },
     dot_url: `http://127.0.0.1:${port}/dots/agent1~thread1`,
     account_marker_sha256: fake.markerSha,
     reply_timeout_s: 15, reply_quiet_s: 2, hourly_cap: 50,
@@ -132,6 +132,19 @@ test('outbound file outside the allowlist: refused 2 before the browser', { skip
   let opened = false;
   const r = await D.runAsk({ from: 'dot-designer', text: 'see file', files: [f] }, cfg, { getWindow: async () => { opened = true; return fakeWindow(); } });
   assert.strictEqual(r.exit, 2); assert.strictEqual(r.result.code, 'FILE_ROOT'); assert.strictEqual(opened, false);
+});
+
+test('CLI/in-process ask runs the request gate (security 9c2b0817 fix 2): user, text cap, files cap', { skip }, async () => {
+  let opened = false; const gw = { getWindow: async () => { opened = true; return fakeWindow(); } };
+  const a = await D.runAsk({ from: 'dot-mallory', text: 'hi' }, cfg, gw);
+  assert.strictEqual(a.exit, 2); assert.strictEqual(a.result.code, 'REQ_USER');
+  const b = await D.runAsk({ from: 'dot-designer', text: 'x'.repeat(9000) }, cfg, gw);
+  assert.strictEqual(b.exit, 2); assert.strictEqual(b.result.code, 'REQ_TEXT');
+  const c = await D.runAsk({ from: 'dot-designer', text: 'hi', files: ['a', 'b', 'c', 'd', 'e'] }, cfg, gw);
+  assert.strictEqual(c.exit, 2); assert.strictEqual(c.result.code, 'REQ_FILES');
+  const d = await D.runAsk({ from: undefined, text: 'hi' }, cfg, gw);
+  assert.strictEqual(d.exit, 2); assert.strictEqual(d.result.code, 'REQ_USER');
+  assert.strictEqual(opened, false);
 });
 
 test('no reply in time: exit 4, sent=true recorded', { skip }, async () => {

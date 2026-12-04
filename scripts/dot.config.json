@@ -6,7 +6,7 @@
   "account_marker_sha256": "3bd8c8bde227f957c53676e2788ad0ecb5042b2db3d9e9e87102bfce73524dc9",
   "state_dir": "~/.oracle/dot",
   "scanner": "~/repos/github.com/BankCurfew/Admin-Oracle/scripts/pre-push-scan.sh",
-  "allowed_roots": ["~/repos/github.com/BankCurfew/*/output", "~/.oracle/dot/scratch"],
+  "user_roots": { "dot-designer": ["~/repos/github.com/BankCurfew/Designer-Oracle/output", "~/.oracle/dot/scratch"] },
   "max_file_mb": 20,
   "max_files": 4,
   "max_text_chars": 8000,

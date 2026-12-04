@@ -24,7 +24,9 @@ function loadConfig(file = CONFIG) {
   const exp = (p) => String(p).replace(/^~(?=\/|$)/, HOME);
   c.state_dir = exp(c.state_dir || '~/.oracle/dot');
   if (process.env.DOT_STATE_DIR) c.state_dir = process.env.DOT_STATE_DIR;   // tests only
-  c.allowed_roots = (c.allowed_roots || []).map(exp);
+  // security 9c2b0817 fix 1: file roots are PER MQTT USER (image pixels can't be scanned, so the path is the only control);
+  // a user with no row may send no files. A new row = a security read.
+  c.user_roots = Object.fromEntries(Object.entries(c.user_roots || {}).map(([u, rs]) => [u, rs.map(exp)]));
   c.scanner = exp(process.env.DOT_SCANNER || c.scanner);
   if (process.env.DOT_SLOT) c.slot = process.env.DOT_SLOT;   // e.g. dev probes from its own slot L1
   return c;
@@ -65,9 +67,9 @@ function deniedWhy(real) {
   return null;
 }
 
-// file → { ok, code, real, kind, size, sha256 } · codes: FILE_MISSING, FILE_SYMLINK, FILE_DENIED:<why>, FILE_ROOT,
+// (file, cfg, mqtt user) → { ok, code, real, kind, size, sha256 } · codes: FILE_MISSING, FILE_SYMLINK, FILE_DENIED:<why>, FILE_ROOT,
 // FILE_TYPE, FILE_MAGIC, FILE_SIZE. Symlinks are refused anywhere in the path (resolve, compare, refuse).
-function checkFile(p, cfg) {
+function checkFile(p, cfg, user) {
   const abs = path.resolve(p);
   let st;
   try { st = fs.lstatSync(abs); } catch { return { ok: false, code: 'FILE_MISSING' }; }
@@ -78,7 +80,7 @@ function checkFile(p, cfg) {
   if (!st.isFile()) return { ok: false, code: 'FILE_TYPE' };
   const why = deniedWhy(real);
   if (why) return { ok: false, code: `FILE_DENIED:${why}` };
-  if (!cfg.allowed_roots.some((r) => inRoot(real, r))) return { ok: false, code: 'FILE_ROOT' };
+  if (!((cfg.user_roots || {})[user] || []).some((r) => inRoot(real, r))) return { ok: false, code: 'FILE_ROOT' };
   const ext = path.extname(real).slice(1).toLowerCase();
   if (!TYPES[ext]) return { ok: false, code: 'FILE_TYPE' };
   const max = (cfg.max_file_mb || 20) * 1024 * 1024;

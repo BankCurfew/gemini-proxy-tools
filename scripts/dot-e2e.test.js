@@ -48,7 +48,7 @@ test.before(async () => {
   fs.mkdirSync(path.join(TMP, 'repos', 'Designer-Oracle', 'output'), { recursive: true });
   const cfg = { ...JSON.parse(fs.readFileSync(path.join(HERE, 'dot.config.json'), 'utf8')),
     dot_url: fake.dotUrl, account_marker_sha256: fake.markerSha, state_dir: path.join(TMP, 'state'), mqtt_port: port,
-    allowed_roots: [path.join(TMP, 'repos', '*', 'output')], reply_timeout_s: 20, reply_quiet_s: 2 };
+    user_roots: { 'dot-designer': [path.join(TMP, 'repos', 'Designer-Oracle', 'output')] }, reply_timeout_s: 20, reply_quiet_s: 2 };
   fs.writeFileSync(path.join(TMP, 'dot.config.json'), JSON.stringify(cfg));
   env = { ...process.env, DOT_CONFIG: path.join(TMP, 'dot.config.json'), DOT_MQTT_XDG_ROOT: xdg, DOT_CDP_WINDOW: path.join(HERE, 'dot-fake-cdp.mjs') };
   await sleep(500);

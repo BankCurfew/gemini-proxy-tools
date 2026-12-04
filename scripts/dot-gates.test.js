@@ -13,7 +13,7 @@ const TMP = fs.mkdtempSync(path.join(os.tmpdir(), 'dot-gates-'));
 const cfg = {
   ...G.loadConfig(),
   state_dir: path.join(TMP, 'state'),
-  allowed_roots: [path.join(TMP, 'repos', '*', 'output'), path.join(TMP, 'scratch')],
+  user_roots: { 'dot-designer': [path.join(TMP, 'repos', 'Designer-Oracle', 'output'), path.join(TMP, 'scratch')] },
   allowed_users: ['dot-designer'],
   hourly_cap: 3,
 };
@@ -47,14 +47,14 @@ for (const [name, mk] of [['Thai ID', () => `id ${canaryId()}`], ['mobile', () =
 
 test('scan: canary inside an attached text file refuses (files are scanned, not only the text)', () => {
   const f = put('brief.md', `# brief\n${canaryId()}\n`);
-  const c = G.checkFile(f, cfg); assert.ok(c.ok, c.code);
+  const c = G.checkFile(f, cfg, 'dot-designer'); assert.ok(c.ok, c.code);
   const r = G.scan({ text: 'see file', files: [c] }, cfg);
   assert.strictEqual(r.code, 'SCAN_HIT');
 });
 
 test('scan: canary in an image\'s embedded strings refuses', () => {
   const f = put('meta.png', Buffer.concat([PNG, Buffer.from(`\0tEXtComment\0${canaryKey()}\0`)]));
-  const c = G.checkFile(f, cfg); assert.ok(c.ok, c.code);
+  const c = G.checkFile(f, cfg, 'dot-designer'); assert.ok(c.ok, c.code);
   assert.strictEqual(G.scan({ text: 'image', files: [c] }, cfg).code, 'SCAN_HIT');
 });
 
@@ -65,8 +65,20 @@ test('scan: a broken scanner is UNTESTED, never a pass', () => {
 });
 
 test('files: allowed png under a repo output/ passes with sha256', () => {
-  const c = G.checkFile(put('x/poster.png', PNG), cfg);
+  const c = G.checkFile(put('x/poster.png', PNG), cfg, 'dot-designer');
   assert.strictEqual(c.ok, true); assert.strictEqual(c.kind, 'png'); assert.match(c.sha256, /^[0-9a-f]{64}$/);
+});
+
+test('files: roots are per user (security 9c2b0817 fix 1)', () => {
+  const other = path.join(TMP, 'repos', 'Writer-Oracle', 'output'); fs.mkdirSync(other, { recursive: true });
+  const f = path.join(other, 'w.png'); fs.writeFileSync(f, PNG);
+  assert.strictEqual(G.checkFile(f, cfg, 'dot-designer').code, 'FILE_ROOT', "another repo's output/ is not dot-designer's");
+  const s = path.join(TMP, 'scratch', 's.png'); fs.writeFileSync(s, PNG);
+  assert.strictEqual(G.checkFile(s, cfg, 'dot-designer').ok, true, 'dot scratch is allowed');
+  const mine = put('ok.png', PNG);
+  assert.strictEqual(G.checkFile(mine, cfg, 'dot-designer').ok, true);
+  assert.strictEqual(G.checkFile(mine, cfg, 'dot-writer').code, 'FILE_ROOT', 'a user with no roots row sends no files');
+  assert.strictEqual(G.checkFile(mine, cfg, undefined).code, 'FILE_ROOT');
 });
 
 test('files: path refusals', () => {
@@ -84,20 +96,20 @@ test('files: path refusals', () => {
     [put('evil.pdf', PNG), 'FILE_MAGIC'],
     [put('empty.txt', ''), 'FILE_SIZE'],
   ];
-  for (const [f, want] of cases) assert.strictEqual(G.checkFile(f, cfg).code, want, f);
+  for (const [f, want] of cases) assert.strictEqual(G.checkFile(f, cfg, 'dot-designer').code, want, f);
   const outside = path.join(TMP, 'elsewhere.png'); fs.writeFileSync(outside, PNG);
-  assert.strictEqual(G.checkFile(outside, cfg).code, 'FILE_ROOT');
-  assert.strictEqual(G.checkFile(put('big.txt', 'x'.repeat(2 * 1024 * 1024)), { ...cfg, max_file_mb: 1 }).code, 'FILE_SIZE');
+  assert.strictEqual(G.checkFile(outside, cfg, 'dot-designer').code, 'FILE_ROOT');
+  assert.strictEqual(G.checkFile(put('big.txt', 'x'.repeat(2 * 1024 * 1024)), { ...cfg, max_file_mb: 1 }, 'dot-designer').code, 'FILE_SIZE');
   assert.strictEqual(G.deniedWhy(path.join(os.homedir(), '.oracle/security/x.png')), 'oracle-security');
 });
 
 test('files: symlinks refused (file link and a linked directory on the way)', () => {
   const target = put('real.png', PNG);
   const link = path.join(out, 'link.png'); fs.symlinkSync(target, link);
-  assert.strictEqual(G.checkFile(link, cfg).code, 'FILE_SYMLINK');
+  assert.strictEqual(G.checkFile(link, cfg, 'dot-designer').code, 'FILE_SYMLINK');
   const hidden = path.join(TMP, 'hiddendir'); fs.mkdirSync(hidden); fs.writeFileSync(path.join(hidden, 'k.png'), PNG);
   fs.symlinkSync(hidden, path.join(out, 'linkdir'));
-  assert.strictEqual(G.checkFile(path.join(out, 'linkdir', 'k.png'), cfg).code, 'FILE_SYMLINK');
+  assert.strictEqual(G.checkFile(path.join(out, 'linkdir', 'k.png'), cfg, 'dot-designer').code, 'FILE_SYMLINK');
 });
 
 test('lock: a second holder is refused while the first holds it; released lock is free again', () => {

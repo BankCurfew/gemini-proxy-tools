@@ -202,10 +202,14 @@ async function runAsk(req, cfg, deps = {}) {
     G.ledgerAppend(cfg, row);
     return { exit: extra.exit ?? EXIT.ERROR, result: row };
   };
+  // security 9c2b0817 fix 2: every caller (bridge, CLI ask, tests) passes the same request gate: allowlisted user, id, text
+  // and files caps. The bridge also checks from == the broker-verified topic user before it gets here.
+  const rv = G.validateRequest(req.from, { id, from: req.from, text: req.text, files: req.files }, cfg);
+  if (!rv.ok) return out(rv.code, { exit: EXIT.REFUSED });
   // §1 files, then the scan of text + files — all before the lock, the browser, or the ledger's "sent" count
   const files = [];
   for (const f of req.files || []) {
-    const c = G.checkFile(f, cfg);
+    const c = G.checkFile(f, cfg, req.from);
     if (!c.ok) return out(c.code, { exit: EXIT.REFUSED, files: (req.files || []).map((x) => path.basename(x)) });
     files.push(c);
   }
