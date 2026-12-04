@@ -19,6 +19,8 @@ const PAGE = (avatar) => `<!doctype html><html><body>
   const add = (dot, html) => { const a = document.createElement('article'); a.setAttribute('data-message-id', 'm' + (++n));
     a.setAttribute('data-dot-message', dot ? 'true' : 'false'); a.innerHTML = html; document.getElementById('log').appendChild(a); return a; };
   add(true, 'Hi! I am your dot.');
+  // T5030 live 4 Dec: the real Dot thread renders its history ~1 s AFTER the composer is ready
+  fetch('/scenario').then((r) => r.json()).then((sc) => { if (sc.lateHistory) setTimeout(() => { for (let i = 0; i < sc.lateHistory; i++) add(true, 'old history bubble ' + i); }, sc.lateMs || 1500); });
   document.querySelector('[aria-label=Send]').onclick = async () => {
     window.__clicks.push('Send');
     add(false, box.innerText.replace(/</g, '&lt;')); box.innerHTML = '';

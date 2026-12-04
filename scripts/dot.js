@@ -87,6 +87,19 @@ async function messages(page) {
   })), SEL.msg);
 }
 
+// T5030 live 4 Dec 22:4x: the Dot thread renders its history ~1 s AFTER the composer is ready (verify OK at 5.1 s with 0
+// messages, 6 at 6.1 s). The baseline must be taken after the list stops changing, or old bubbles look new.
+async function settleMessages(page, { minMs = 3000, stableMs = 2500, maxMs = 20000 } = {}) {
+  const t0 = Date.now(); let last = -1, since = Date.now();
+  while (Date.now() - t0 < maxMs) {
+    const n = (await messages(page)).length;
+    if (n !== last) { last = n; since = Date.now(); }
+    else if (Date.now() - t0 >= minMs && Date.now() - since >= stableMs) return { ok: true, n };
+    await sleep(500);
+  }
+  return { ok: false, n: last };
+}
+
 async function clearAndFill(page, text) {
   const read = () => page.evaluate((s) => { const e = document.querySelector(s); return e ? (e.innerText || '').replace(/\s+/g, ' ').trim() : null; }, SEL.composer);
   await page.bringToFront().catch(() => {});
@@ -157,15 +170,18 @@ async function waitReply(page, baseIds, cfg) {
   const until = Date.now() + (cfg.reply_timeout_s || 300) * 1000, quiet = (cfg.reply_quiet_s || 20) * 1000;
   let sent = false, sig = '', since = Date.now();
   while (Date.now() < until) {
-    const ms = (await messages(page)).filter((m) => !baseIds.has(m.id));
-    if (!sent) sent = ms.some((m) => !m.dot);
-    const dots = ms.filter((m) => m.dot);
+    const all = await messages(page);   // DOM order
+    const mine = all.findIndex((m) => !m.dot && !baseIds.has(m.id));   // our own new message
+    if (!sent) sent = mine >= 0;
+    // the reply = new Dot messages AFTER our message only: anything above it (late history) is never the reply
+    const dots = mine < 0 ? [] : all.slice(mine + 1).filter((m) => m.dot && !baseIds.has(m.id));
     const s = dots.map((m) => `${m.id}:${m.len}:${m.busy}`).join('|');
     if (s !== sig) { sig = s; since = Date.now(); }
     else if (dots.length && !dots.some((m) => m.busy) && Date.now() - since >= quiet) return { ok: true, sent, ids: dots.map((m) => m.id) };
     await sleep(1000);
   }
-  const dots = (await messages(page)).filter((m) => !baseIds.has(m.id) && m.dot);
+  const all = await messages(page), mine = all.findIndex((m) => !m.dot && !baseIds.has(m.id));
+  const dots = mine < 0 ? [] : all.slice(mine + 1).filter((m) => m.dot && !baseIds.has(m.id));
   return { ok: false, code: sent ? 'TIMEOUT' : 'NOT_SENT', sent, ids: dots.map((m) => m.id) };
 }
 
@@ -235,6 +251,8 @@ async function runAsk(req, cfg, deps = {}) {
     page.on('request', (r) => { if (r.method() !== 'GET') { try { const u = new URL(r.url()); nonGet.push(`${r.method()} ${u.host}${u.pathname.slice(0, 80)}`); } catch {} } });
     const v = await verifyPage(page, cfg);
     if (!v.ok) return out(v.code, { exit: EXIT.WRONG_PAGE, files: fileMeta, nonget: nonGet });
+    const st = await settleMessages(page, deps.settle);
+    if (!st.ok) return out('HISTORY_UNSETTLED', { exit: EXIT.WRONG_PAGE, files: fileMeta, nonget: nonGet });   // nothing typed
     const before = await riskyButtons(page);
     const baseIds = new Set((await messages(page)).map((m) => m.id));
     G.ledgerAppend(cfg, { ...base, code: 'SENDING', sent: true, files: fileMeta });   // counts toward the hourly cap from here
@@ -323,6 +341,8 @@ async function bridge(cfg) {
     log(`done ${id} ${code} exit ${r.exit}`);
   });
   sub.stderr.on('data', (d) => log(`mqtt: ${String(d).trim().slice(0, 200)}`));
+  // a stopped bridge must not leave its mosquitto_sub behind (e2e runs left 5 orphans subscribed, 4 Dec)
+  for (const sig of ['SIGTERM', 'SIGINT']) process.on(sig, () => { log(`${sig}: stopping`); sub.kill(); process.exit(0); });
   await new Promise((res) => sub.on('close', res));
   log('mqtt subscription closed'); process.exitCode = 1;
 }
@@ -402,4 +422,4 @@ async function main() {
 }
 
 if (require.main === module) main().catch((e) => { console.error(`dot.js: ${e.message} · fix: see the line above; nothing was sent unless the result says sent`); process.exitCode = EXIT.ERROR; });
-module.exports = { verifyPage, riskyButtons, newRisky, messages, clearAndFill, clickSend, waitReply, readReply, runAsk, canonUrl, RISKY, SEL };
+module.exports = { settleMessages, verifyPage, riskyButtons, newRisky, messages, clearAndFill, clickSend, waitReply, readReply, runAsk, canonUrl, RISKY, SEL };
