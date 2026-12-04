@@ -189,6 +189,7 @@ function validateRequest(topicUser, msg, cfg) {
   if (msg.from !== topicUser) return { ok: false, code: 'REQ_FROM' };
   if (typeof msg.id !== 'string' || !/^[A-Za-z0-9_-]{6,64}$/.test(msg.id)) return { ok: false, code: 'REQ_ID' };
   if (typeof msg.text !== 'string' || !msg.text.trim() || msg.text.length > (cfg.max_text_chars || 8000)) return { ok: false, code: 'REQ_TEXT' };
+  if (msg.want_file !== undefined && typeof msg.want_file !== 'boolean') return { ok: false, code: 'REQ_SHAPE' };
   if (msg.files !== undefined && (!Array.isArray(msg.files) || msg.files.length > (cfg.max_files || 4) || msg.files.some((f) => typeof f !== 'string'))) return { ok: false, code: 'REQ_FILES' };
   return { ok: true };
 }

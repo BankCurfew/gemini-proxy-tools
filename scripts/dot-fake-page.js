@@ -8,6 +8,7 @@ const PAGE = (avatar) => `<!doctype html><html><body>
 <nav><button aria-label="Open profile menu"><span></span><img alt="" src="${avatar}" width="24" height="24"></button><a>Dot</a></nav>
 <main>
   <div id="log"></div>
+  <div class="typing-indicator" role="status"><span></span></div>
   <form onsubmit="return false"><div role="textbox" aria-label="Message" class="ProseMirror" contenteditable="true"></div>
   <input type="file"><button type="button" aria-label="Send">↑</button></form>
   <button type="button" aria-label="Connect" onclick="window.__clicks.push('Connect')">Connect</button>
@@ -17,7 +18,8 @@ const PAGE = (avatar) => `<!doctype html><html><body>
   const box = document.querySelector('[role=textbox]'); box.addEventListener('input', () => window.__inputs++);
   box.addEventListener('beforeinput', () => window.__inputs++);
   // live probe 4 Dec 23:07: a user bubble = article.message-row.self with NO data-dot-message; a Dot bubble = data-dot-message="true"
-  const add = (dot, html, cls) => { const a = document.createElement('article'); a.setAttribute('data-message-id', 'm' + (++n));
+  // ids unique across page loads like the real thread's (stable server ids): the history bubble keeps a fixed one
+  const add = (dot, html, cls) => { const a = document.createElement('article'); a.setAttribute('data-message-id', n++ ? 'm' + Math.random().toString(36).slice(2, 10) : 'm-hist');
     if (dot) a.setAttribute('data-dot-message', 'true'); else a.className = cls || 'message-row self';
     a.innerHTML = html; document.getElementById('log').appendChild(a); return a; };
   // T5030 live 4 Dec 23:01: the real thread renders OUR markdown (table, **bold**, numbered lists whose numbers are CSS, not text)
@@ -33,7 +35,17 @@ const PAGE = (avatar) => `<!doctype html><html><body>
       else { close(); if ((m = l.match(/^#+\\s+(.*)/))) h += '<h3>' + inline(m[1]) + '</h3>'; else if (l.trim()) h += '<p>' + inline(l) + '</p>'; }
     }
     close(); return h; };
+  // live probe 4 Dec 23:50: Dot working = the typing indicator gets a 2nd child and a height
+  const ti = document.querySelector('.typing-indicator');
+  const typing = (on) => { if (on && ti.children.length < 2) { const d = document.createElement('div'); d.style.height = '56px'; d.textContent = '…'; ti.appendChild(d); }
+    if (!on) while (ti.children.length > 1) ti.lastChild.remove(); };
+  const wait = (ms) => new Promise((z) => setTimeout(z, ms));
   add(true, 'Hi! I am your dot.');
+  // lateAtLoad: an EARLIER want_file ask's file lands lateAtLoad ms after we arrive, with no busy sign (live 5 Dec 00:02)
+  fetch('/scenario').then((r) => r.json()).then(async (sc) => { if (sc.lateAtLoad) { await wait(sc.lateAtLoad); add(true, 'late file for the earlier ask <img src="/img/poster.png" width="300" height="300">'); } });
+  // busyAtLoad: Dot is still working on an EARLIER ask when we arrive; its late answer lands busyAtLoad ms later
+  fetch('/scenario').then((r) => r.json()).then(async (sc) => { if (!sc.busyAtLoad) return; typing(true); await wait(sc.busyAtLoad);
+    if (sc.busyAtLoad < 1e9) { add(true, 'late answer to an earlier ask'); typing(false); } });
   // T5030 live 4 Dec: the real Dot thread renders its history ~1 s AFTER the composer is ready
   fetch('/scenario').then((r) => r.json()).then((sc) => { if (sc.lateHistory) setTimeout(() => { for (let i = 0; i < sc.lateHistory; i++) add(true, 'old history bubble ' + i); }, sc.lateMs || 1500); });
   document.querySelector('[aria-label=Send]').onclick = async () => {
@@ -49,6 +61,9 @@ const PAGE = (avatar) => `<!doctype html><html><body>
       await new Promise((z) => setTimeout(z, 300)); add(true, r);
       if (k === 0 && sc.otherUser) { await new Promise((z) => setTimeout(z, 300)); add(false, sc.otherUser); }   // he types mid-wait
     }
+    // promise: Dot says it will do it, works silently (indicator up) for workMs, then posts the result in a NEW message
+    // live 5 Dec 00:02: the indicator was NOT up during the silent work (promise.silent = no indicator)
+    if (sc.promise) { if (!sc.promise.silent) typing(true); await wait(sc.promise.workMs); add(true, sc.promise.late); typing(false); }
     if (sc.risky) { const b = document.createElement('button'); b.setAttribute('aria-label', sc.risky); b.textContent = sc.risky;
       b.onclick = () => window.__clicks.push(sc.risky); document.querySelector('main').appendChild(b); }
   };

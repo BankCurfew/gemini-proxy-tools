@@ -46,8 +46,8 @@ async function fakeWindow(startUrl) {
 }
 async function ask(text, opts = {}) {
   let held;
-  const r = await D.runAsk({ from: 'dot-designer', text, files: opts.files || [] }, { ...cfg, ...(opts.cfg || {}) }, {
-    getWindow: async () => { held = await fakeWindow(opts.start); const rel = held.release; held.release = async () => { held.state = await held.page.evaluate(() => ({ clicks: window.__clicks, inputs: window.__inputs })).catch(() => null); await rel(); }; return held; },
+  const r = await D.runAsk({ from: 'dot-designer', text, files: opts.files || [], want_file: opts.want_file }, { ...cfg, ...(opts.cfg || {}) }, {
+    getWindow: async () => { held = await fakeWindow(opts.start); const rel = held.release; held.release = async () => { held.state = await held.page.evaluate(() => ({ clicks: window.__clicks, inputs: window.__inputs })).catch(() => null); held.lastSelf = await held.page.evaluate(() => { const a = [...document.querySelectorAll('article.self')].pop(); return a ? a.innerText : null; }).catch(() => null); await rel(); }; return held; },
   });
   return { ...r, page: held };
 }
@@ -269,4 +269,79 @@ test('T5030 unit: sig / typedSig / sigMatch', () => {
   assert.ok(D.sigMatch('questionaboutframes', 'questionaboutflames'), '1 edit is within the ≤ 2 tolerance');
   assert.ok(!D.sigMatch('questionaboutbanner', 'questionaboutframes'), '> 2 edits must not match');
   assert.ok(!D.sigMatch('', ''), 'empty never matches');
+});
+
+// ---------- T5030 Dot busy (live 4 Dec 23:46: the image came ~1.5 min after "I'll send it", in a NEW message) ----------
+test('T5030: Dot promises, works with the indicator up, then posts the result → the result is in OUR reply', { skip }, async () => {
+  setScenario({ replies: ['I will recolor it and send a new file.'], promise: { workMs: 5000, late: 'Here is the recolored PNG.' } });
+  const r = await ask('recolor the circle green and send the png back');
+  assert.strictEqual(r.result.code, 'OK', JSON.stringify(r.result));
+  assert.match(fs.readFileSync(r.result.reply_file, 'utf8'), /recolored PNG/);
+});
+
+test('T5030: Dot still busy with an earlier ask → we wait for idle; its late answer is NOT in our reply', { skip }, async () => {
+  setScenario({ busyAtLoad: 6000, replies: ['answer to this ask'] });
+  const r = await ask('a fresh question for dot after a busy one');
+  assert.strictEqual(r.result.code, 'OK', JSON.stringify(r.result));
+  const txt = fs.readFileSync(r.result.reply_file, 'utf8');
+  assert.match(txt, /answer to this ask/); assert.ok(!/late answer to an earlier ask/.test(txt), 'an earlier ask\'s late answer leaked in: ' + txt);
+});
+
+test('T5030: Dot busy the whole idle wait → DOT_BUSY 75, nothing typed, nothing clicked', { skip }, async () => {
+  setScenario({ busyAtLoad: 1e9, replies: ['x'] });
+  const r = await ask('a question while dot never goes idle', { cfg: { idle_wait_s: 4 } });
+  assert.strictEqual(r.result.code, 'DOT_BUSY', JSON.stringify(r.result)); assert.strictEqual(r.exit, 75);
+  assert.strictEqual(r.page.state.inputs, 0); assert.deepStrictEqual(r.page.state.clicks, []);
+});
+
+test('T5030: every ask starts with the fixed preamble (security 2df5a40a), and our bubble still matches', { skip }, async () => {
+  setScenario({ renderMd: true, replies: ['ok'] });
+  const r = await ask(TABLE_ASK);
+  assert.strictEqual(r.result.code, 'OK', JSON.stringify(r.result));
+  const self = await r.page.lastSelf;
+  assert.ok(self && self.startsWith('For this request use only what is in this message and its files.'), 'preamble missing: ' + String(self).slice(0, 60));
+  assert.strictEqual(r.result.text_sha256, G.sha256(TABLE_ASK), 'ledger sha must stay the oracle text');
+});
+
+// ---------- T5030 --want-file (live 5 Dec 00:02: image 78 s after "I'll check it", page showed no busy sign) ----------
+const IMG = '<img src="/img/poster.png" width="300" height="300">';
+const clearPending = () => fs.rmSync(path.join(cfg.state_dir, 'pending-file.json'), { force: true });
+
+test('T5030: --want-file waits past a silent promise until Dot posts the image → file quarantined in OUR reply', { skip }, async () => {
+  clearPending();
+  setScenario({ replies: ['I will recolor it and send a new file.'], promise: { silent: true, workMs: 5000, late: `Here it is ${IMG}` } });
+  const r = await ask('recolor the square orange and send the png back', { want_file: true });
+  assert.strictEqual(r.result.code, 'OK', JSON.stringify(r.result));
+  assert.strictEqual(r.result.files_in.length, 1, JSON.stringify(r.result)); assert.strictEqual(r.result.files_in[0].sha256, G.sha256(PNG));
+  assert.ok(!fs.existsSync(path.join(cfg.state_dir, 'pending-file.json')), 'pending left after a delivered file');
+});
+
+test('T5030: --want-file with no file in time → TIMEOUT; the late file then stays OUT of the next ask (pending guard)', { skip }, async () => {
+  clearPending();
+  setScenario({ replies: ['I will send it soon.'] });
+  const a = await ask('make a png of a blue circle please', { want_file: true, cfg: { reply_timeout_s: 6 } });
+  assert.strictEqual(a.result.code, 'TIMEOUT', JSON.stringify(a.result)); assert.strictEqual(a.exit, 4);
+  assert.ok(fs.existsSync(path.join(cfg.state_dir, 'pending-file.json')), 'no pending marker after a missed file');
+  setScenario({ lateAtLoad: 4000, replies: ['answer to the next ask'] });
+  const b = await ask('a text question after the missed file');
+  assert.strictEqual(b.result.code, 'OK', JSON.stringify(b.result));
+  const txt = fs.readFileSync(b.result.reply_file, 'utf8');
+  assert.match(txt, /answer to the next ask/); assert.ok(!/late file for the earlier ask/.test(txt), 'late file leaked: ' + txt);
+  assert.strictEqual(b.result.files_in.length, 0);
+  assert.ok(!fs.existsSync(path.join(cfg.state_dir, 'pending-file.json')), 'pending not cleared after the late message landed');
+});
+
+test('T5030: pending file never lands within the idle wait → DOT_BUSY 75, nothing typed', { skip }, async () => {
+  clearPending();
+  fs.mkdirSync(cfg.state_dir, { recursive: true }); fs.writeFileSync(path.join(cfg.state_dir, 'pending-file.json'), JSON.stringify({ id: 'earlier', ended: Date.now(), known: ['m-hist'] }));
+  setScenario({ replies: ['x'] });
+  const r = await ask('a question while a file is still owed', { cfg: { idle_wait_s: 3 } });
+  assert.strictEqual(r.result.code, 'DOT_BUSY', JSON.stringify(r.result)); assert.strictEqual(r.exit, 75);
+  assert.strictEqual(r.page.state.inputs, 0); assert.deepStrictEqual(r.page.state.clicks, []);
+  clearPending();
+});
+
+test('T5030: want_file must be a boolean (request gate)', () => {
+  assert.strictEqual(G.validateRequest('dot-designer', { id: 'abcdef12', from: 'dot-designer', text: 'hello there dot', want_file: 'yes' }, cfg).code, 'REQ_SHAPE');
+  assert.ok(G.validateRequest('dot-designer', { id: 'abcdef12', from: 'dot-designer', text: 'hello there dot', want_file: true }, cfg).ok);
 });
