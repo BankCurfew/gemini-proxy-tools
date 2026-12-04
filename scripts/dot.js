@@ -110,9 +110,10 @@ function sigMatch(a, b) {
   return prev[b.length] <= tol;
 }
 const SIG_MIN = 12;
-// security 2df5a40a (bob, 4 Dec 23:53): Dot can search แบงค์'s other chats/projects/memory → every bridged ask starts with
-// this fixed line, outside the oracle's control (a soft control: Dot is a model). The own-bubble match covers it too.
-const ASK_PREAMBLE = 'For this request use only what is in this message and its files. Do not search, use or quote my other chats, projects or memory.';
+// Every bridged ask starts with this fixed line, outside the oracle's control (a soft control: Dot is a model); the own-bubble
+// match covers it. security 2df5a40a (4 Dec 23:53) first kept Dot off แบงค์'s other chats; แบงค์ 5 Dec 00:5x (via bob): Dot MAY
+// use earlier chats, projects and memory, but never puts a customer's name or personal details in a reply. Scans + quarantine stay.
+const ASK_PREAMBLE = 'You may use earlier chats, projects and memory when useful. Never put a customer\'s name or personal details in a reply.';
 const typedText = (t) => `${ASK_PREAMBLE}\n\n${t}`;
 
 // self = a user bubble of this account (class message-row self, no data-dot-message; probe 4 Dec 23:07). match = self AND its
