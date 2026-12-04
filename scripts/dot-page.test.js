@@ -294,12 +294,12 @@ test('T5030: Dot busy the whole idle wait → DOT_BUSY 75, nothing typed, nothin
   assert.strictEqual(r.page.state.inputs, 0); assert.deepStrictEqual(r.page.state.clicks, []);
 });
 
-test('T5030: every ask starts with the fixed preamble (security 2df5a40a), and our bubble still matches', { skip }, async () => {
+test('T5030: every ask starts with the fixed preamble (แบงค์ 5 Dec: history OK, no customer details), and our bubble still matches', { skip }, async () => {
   setScenario({ renderMd: true, replies: ['ok'] });
   const r = await ask(TABLE_ASK);
   assert.strictEqual(r.result.code, 'OK', JSON.stringify(r.result));
   const self = await r.page.lastSelf;
-  assert.ok(self && self.startsWith('For this request use only what is in this message and its files.'), 'preamble missing: ' + String(self).slice(0, 60));
+  assert.ok(self && self.startsWith("You may use earlier chats, projects and memory when useful. Never put a customer's name or personal details in a reply."), 'preamble missing: ' + String(self).slice(0, 60));
   assert.strictEqual(r.result.text_sha256, G.sha256(TABLE_ASK), 'ledger sha must stay the oracle text');
 });
 
