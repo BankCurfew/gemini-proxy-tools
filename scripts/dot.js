@@ -80,11 +80,18 @@ function newRisky(before, after) {
   return out;
 }
 
-async function messages(page) {
-  return page.evaluate((sel) => [...document.querySelectorAll(sel)].map((a) => ({
-    id: a.getAttribute('data-message-id'), dot: a.getAttribute('data-dot-message') === 'true', len: (a.innerText || '').length,
-    busy: !!a.querySelector('[aria-busy="true"], .result-streaming, [data-streaming="true"]'),
-  })), SEL.msg);
+// match = this user article's normalised text equals `want` (what we typed), computed IN the page: no message text leaves it.
+async function messages(page, want = null) {
+  return page.evaluate((sel, w) => {
+    const norm = (t) => String(t || '').replace(/\s+/g, ' ').trim();
+    const nw = w === null ? null : norm(w);
+    return [...document.querySelectorAll(sel)].map((a) => {
+      const dot = a.getAttribute('data-dot-message') === 'true';
+      return { id: a.getAttribute('data-message-id'), dot, len: (a.innerText || '').length,
+        busy: !!a.querySelector('[aria-busy="true"], .result-streaming, [data-streaming="true"]'),
+        match: !dot && nw !== null && norm(a.innerText) === nw };
+    });
+  }, SEL.msg, want);
 }
 
 // T5030 live 4 Dec 22:4x: the Dot thread renders its history ~1 s AFTER the composer is ready (verify OK at 5.1 s with 0
@@ -164,25 +171,27 @@ async function clickSend(page) {
   return { ok: false, code: 'SEND_DISABLED' };
 }
 
-// After Send: our own message must appear (a new non-Dot article), then Dot's reply = every new Dot article, done when the
-// set and lengths have not changed for quiet_s and nothing streams. Dot may answer in several bubbles.
-async function waitReply(page, baseIds, cfg) {
+// After Send (security e827a373): OUR message = the new user article whose text equals what we typed (not "the first new
+// user article": แบงค์ may type in the same thread on his phone). The reply = new Dot articles AFTER ours, done when
+// unchanged for quiet_s and nothing streams. Any OTHER new user article (before or after ours) → INTERLEAVED: nothing is
+// returned, because a Dot answer to him would read as ours. Ours never shows → NOT_SENT, nothing returned.
+async function waitReply(page, baseIds, cfg, text) {
   const until = Date.now() + (cfg.reply_timeout_s || 300) * 1000, quiet = (cfg.reply_quiet_s || 20) * 1000;
-  let sent = false, sig = '', since = Date.now();
+  let sent = false, sig = '', since = Date.now(), dots = [];
   while (Date.now() < until) {
-    const all = await messages(page);   // DOM order
-    const mine = all.findIndex((m) => !m.dot && !baseIds.has(m.id));   // our own new message
-    if (!sent) sent = mine >= 0;
-    // the reply = new Dot messages AFTER our message only: anything above it (late history) is never the reply
-    const dots = mine < 0 ? [] : all.slice(mine + 1).filter((m) => m.dot && !baseIds.has(m.id));
+    const all = await messages(page, text);   // DOM order
+    const users = all.map((m, i) => ({ ...m, i })).filter((m) => !m.dot && !baseIds.has(m.id));
+    const mine = users.find((m) => m.match);
+    if (users.some((m) => !m.match)) return { ok: false, code: 'INTERLEAVED', sent: !!mine, ids: [] };
+    if (!mine) { await sleep(1000); continue; }
+    sent = true;
+    dots = all.slice(mine.i + 1).filter((m) => m.dot && !baseIds.has(m.id));
     const s = dots.map((m) => `${m.id}:${m.len}:${m.busy}`).join('|');
     if (s !== sig) { sig = s; since = Date.now(); }
     else if (dots.length && !dots.some((m) => m.busy) && Date.now() - since >= quiet) return { ok: true, sent, ids: dots.map((m) => m.id) };
     await sleep(1000);
   }
-  const all = await messages(page), mine = all.findIndex((m) => !m.dot && !baseIds.has(m.id));
-  const dots = mine < 0 ? [] : all.slice(mine + 1).filter((m) => m.dot && !baseIds.has(m.id));
-  return { ok: false, code: sent ? 'TIMEOUT' : 'NOT_SENT', sent, ids: dots.map((m) => m.id) };
+  return sent ? { ok: false, code: 'TIMEOUT', sent, ids: dots.map((m) => m.id) } : { ok: false, code: 'NOT_SENT', sent, ids: [] };
 }
 
 // Reply text + images of the given Dot messages. Images are fetched by the page (same session) and returned as bytes for
@@ -261,10 +270,10 @@ async function runAsk(req, cfg, deps = {}) {
     if (files.length) { const a = await attach(page, files.map((f) => f.real)); if (!a.ok) return out(a.code, { exit: EXIT.ERROR, nonget: nonGet }); }
     const s = await clickSend(page);
     if (!s.ok) return out(s.code, { exit: EXIT.ERROR, nonget: nonGet });
-    const wr = await waitReply(page, baseIds, cfg);
+    const wr = await waitReply(page, baseIds, cfg, req.text);
     const after = await riskyButtons(page);
     const dir = G.stateDir(cfg, 'inbox', id);
-    const rep = wr.ids.length ? await readReply(page, wr.ids, (cfg.max_file_mb || 20) * 1024 * 1024) : { text: '', imgs: [], links: 0 };
+    const rep = wr.ids.length && (wr.ok || wr.code === 'TIMEOUT') ? await readReply(page, wr.ids, (cfg.max_file_mb || 20) * 1024 * 1024) : { text: '', imgs: [], links: 0 };
     // §3 quarantine: images by magic bytes, sha256, 0600; anything else dropped and counted
     const got = [], dropped = [];
     rep.imgs.forEach((im, i) => {
@@ -285,7 +294,7 @@ async function runAsk(req, cfg, deps = {}) {
     fs.writeFileSync(path.join(dir, 'result.json'), JSON.stringify(result, null, 1), { mode: 0o600 });
     // ledger: codes, sha and counts only — never the text, the reply or a path's content
     G.ledgerAppend(cfg, { ...base, code: result.code, reply_len: result.reply_len, inbound_hits: result.inbound_hits, files_in: got.map((g) => g.sha256.slice(0, 8)), risky_new: result.risky_new, nonget: nonGet.length });
-    return { exit: wr.ok ? EXIT.OK : EXIT.TIMEOUT, result };
+    return { exit: wr.ok ? EXIT.OK : wr.code === 'TIMEOUT' ? EXIT.TIMEOUT : EXIT.ERROR, result };
   } finally {
     if (nonGet.length) try { fs.appendFileSync(path.join(G.stateDir(cfg), 'nonget.log'), `${new Date().toISOString()} ${id} ${nonGet.join(' | ')}\n`, { mode: 0o600 }); } catch {}
     if (w) await w.release().catch(() => {});

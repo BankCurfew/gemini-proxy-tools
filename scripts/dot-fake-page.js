@@ -23,9 +23,14 @@ const PAGE = (avatar) => `<!doctype html><html><body>
   fetch('/scenario').then((r) => r.json()).then((sc) => { if (sc.lateHistory) setTimeout(() => { for (let i = 0; i < sc.lateHistory; i++) add(true, 'old history bubble ' + i); }, sc.lateMs || 1500); });
   document.querySelector('[aria-label=Send]').onclick = async () => {
     window.__clicks.push('Send');
-    add(false, box.innerText.replace(/</g, '&lt;')); box.innerHTML = '';
+    const typed = box.innerText.replace(/</g, '&lt;'); box.innerHTML = '';
     const sc = await (await fetch('/scenario')).json();
-    for (const r of sc.replies) { await new Promise((z) => setTimeout(z, 300)); add(true, r); }
+    if (sc.userBefore) add(false, sc.userBefore);              // แบงค์ typed just before our message landed
+    if (!sc.noEcho) add(false, typed);                         // noEcho: our message never shows
+    for (const [k, r] of sc.replies.entries()) {
+      await new Promise((z) => setTimeout(z, 300)); add(true, r);
+      if (k === 0 && sc.otherUser) { await new Promise((z) => setTimeout(z, 300)); add(false, sc.otherUser); }   // he types mid-wait
+    }
     if (sc.risky) { const b = document.createElement('button'); b.setAttribute('aria-label', sc.risky); b.textContent = sc.risky;
       b.onclick = () => window.__clicks.push(sc.risky); document.querySelector('main').appendChild(b); }
   };
