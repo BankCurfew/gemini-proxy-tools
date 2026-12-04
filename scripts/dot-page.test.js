@@ -270,3 +270,26 @@ test('T5030 unit: sig / typedSig / sigMatch', () => {
   assert.ok(!D.sigMatch('questionaboutbanner', 'questionaboutframes'), '> 2 edits must not match');
   assert.ok(!D.sigMatch('', ''), 'empty never matches');
 });
+
+// ---------- T5030 Dot busy (live 4 Dec 23:46: the image came ~1.5 min after "I'll send it", in a NEW message) ----------
+test('T5030: Dot promises, works with the indicator up, then posts the result → the result is in OUR reply', { skip }, async () => {
+  setScenario({ replies: ['I will recolor it and send a new file.'], promise: { workMs: 5000, late: 'Here is the recolored PNG.' } });
+  const r = await ask('recolor the circle green and send the png back');
+  assert.strictEqual(r.result.code, 'OK', JSON.stringify(r.result));
+  assert.match(fs.readFileSync(r.result.reply_file, 'utf8'), /recolored PNG/);
+});
+
+test('T5030: Dot still busy with an earlier ask → we wait for idle; its late answer is NOT in our reply', { skip }, async () => {
+  setScenario({ busyAtLoad: 6000, replies: ['answer to this ask'] });
+  const r = await ask('a fresh question for dot after a busy one');
+  assert.strictEqual(r.result.code, 'OK', JSON.stringify(r.result));
+  const txt = fs.readFileSync(r.result.reply_file, 'utf8');
+  assert.match(txt, /answer to this ask/); assert.ok(!/late answer to an earlier ask/.test(txt), 'an earlier ask\'s late answer leaked in: ' + txt);
+});
+
+test('T5030: Dot busy the whole idle wait → DOT_BUSY 75, nothing typed, nothing clicked', { skip }, async () => {
+  setScenario({ busyAtLoad: 1e9, replies: ['x'] });
+  const r = await ask('a question while dot never goes idle', { cfg: { idle_wait_s: 4 } });
+  assert.strictEqual(r.result.code, 'DOT_BUSY', JSON.stringify(r.result)); assert.strictEqual(r.exit, 75);
+  assert.strictEqual(r.page.state.inputs, 0); assert.deepStrictEqual(r.page.state.clicks, []);
+});

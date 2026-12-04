@@ -33,6 +33,7 @@ const SEL = {
   send: 'main button[aria-label="Send"]',
   msg: 'main article[data-message-id]',
   fileInput: 'main input[type="file"]',
+  typing: '.typing-indicator',   // probe 4 Dec 23:50: 1 child + 0 px idle; 2 children + 56 px while Dot is working
 };
 
 function canonUrl(u) { try { const x = new URL(u); return x.origin + x.pathname; } catch { return ''; } }
@@ -127,6 +128,23 @@ async function messages(page, wantSig = null) {
     return out;
   }`;
   return page.evaluate(`(${fn})(${JSON.stringify(SEL.msg)}, ${JSON.stringify(wantSig)})`);
+}
+
+// T5030 live 4 Dec 23:46: Dot answers "I'll recolor it and send a new file", goes quiet, and posts the image ~1.5 min later
+// in a NEW message; quiet-only "done" ended the ask early and the late message landed in the next ask's reply. Dot working =
+// the thread's typing indicator is up. No indicator on the page = not busy (the check can only make us wait, never send).
+async function dotBusy(page) {
+  return page.evaluate((s) => { const t = document.querySelector(s); if (!t) return false;
+    return t.children.length > 1 || t.getBoundingClientRect().height > 0; }, SEL.typing);
+}
+// before typing: Dot must be idle (a previous ask's late answer would read as ours) · idle_wait_s, else DOT_BUSY
+async function waitDotIdle(page, { waitMs = 60000, stableMs = 5000 } = {}) {
+  const t0 = Date.now(); let since = null;
+  while (Date.now() - t0 < waitMs) {
+    if (await dotBusy(page)) since = null; else if (since === null) since = Date.now(); else if (Date.now() - since >= stableMs) return { ok: true };
+    await sleep(500);
+  }
+  return { ok: false, code: 'DOT_BUSY' };
 }
 
 // T5030 live 4 Dec 22:4x: the Dot thread renders its history ~1 s AFTER the composer is ready (verify OK at 5.1 s with 0
@@ -227,9 +245,10 @@ async function waitReply(page, baseIds, cfg, text) {
     if (!mine) { await sleep(1000); continue; }
     sent = true;
     dots = all.slice(mine.i + 1).filter((m) => m.dot && !baseIds.has(m.id));
-    const s = dots.map((m) => `${m.id}:${m.len}:${m.busy}`).join('|');
+    const typing = await dotBusy(page);
+    const s = dots.map((m) => `${m.id}:${m.len}:${m.busy}`).join('|') + (typing ? '|typing' : '');
     if (s !== sig) { sig = s; since = Date.now(); }
-    else if (dots.length && !dots.some((m) => m.busy) && Date.now() - since >= quiet) return { ok: true, sent, ids: dots.map((m) => m.id) };
+    else if (dots.length && !typing && !dots.some((m) => m.busy) && Date.now() - since >= quiet) return { ok: true, sent, ids: dots.map((m) => m.id) };
     await sleep(1000);
   }
   return sent ? { ok: false, code: 'TIMEOUT', sent, ids: dots.map((m) => m.id) } : { ok: false, code: 'NOT_SENT', sent, ids: [] };
@@ -305,6 +324,8 @@ async function runAsk(req, cfg, deps = {}) {
     if (!v.ok) return out(v.code, { exit: EXIT.WRONG_PAGE, files: fileMeta, nonget: nonGet });
     const st = await settleMessages(page, deps.settle);
     if (!st.ok) return out('HISTORY_UNSETTLED', { exit: EXIT.WRONG_PAGE, files: fileMeta, nonget: nonGet });   // nothing typed
+    const idle = await waitDotIdle(page, deps.idle || { waitMs: (cfg.idle_wait_s ?? 60) * 1000 });
+    if (!idle.ok) return out(idle.code, { exit: EXIT.BUSY, files: fileMeta, nonget: nonGet });   // nothing typed
     const before = await riskyButtons(page);
     const baseIds = new Set((await messages(page)).map((m) => m.id));
     G.ledgerAppend(cfg, { ...base, code: 'SENDING', sent: true, files: fileMeta });   // counts toward the hourly cap from here
@@ -475,4 +496,4 @@ async function main() {
 }
 
 if (require.main === module) main().catch((e) => { console.error(`dot.js: ${e.message} · fix: see the line above; nothing was sent unless the result says sent`); process.exitCode = EXIT.ERROR; });
-module.exports = { sig, typedSig, sigMatch, SIG_MIN, settleMessages, verifyPage, riskyButtons, newRisky, messages, clearAndFill, clickSend, waitReply, readReply, runAsk, canonUrl, RISKY, SEL };
+module.exports = { dotBusy, waitDotIdle, sig, typedSig, sigMatch, SIG_MIN, settleMessages, verifyPage, riskyButtons, newRisky, messages, clearAndFill, clickSend, waitReply, readReply, runAsk, canonUrl, RISKY, SEL };
