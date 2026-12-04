@@ -10,7 +10,7 @@ const PAGE = (avatar) => `<!doctype html><html><body>
   <div id="log"></div>
   <div class="typing-indicator" role="status"><span></span></div>
   <form onsubmit="return false"><div role="textbox" aria-label="Message" class="ProseMirror" contenteditable="true"></div>
-  <input type="file"><button type="button" aria-label="Send">↑</button></form>
+  <div class="tiles"></div><input type="file" multiple><button type="button" aria-label="Send">↑</button></form>
   <button type="button" aria-label="Connect" onclick="window.__clicks.push('Connect')">Connect</button>
 </main>
 <script>
@@ -41,6 +41,20 @@ const PAGE = (avatar) => `<!doctype html><html><body>
     if (!on) while (ti.children.length > 1) ti.lastChild.remove(); };
   const wait = (ms) => new Promise((z) => setTimeout(z, ms));
   add(true, 'Hi! I am your dot.');
+  // live 5 Dec 01:15: each picked file POSTs to /backend-api/messaging/rooms/<room>/files (200) and gets a tile with a
+  // "Remove <name>" button. sc.uploadStatus != 200 → no tile (rejected). sc.preTiles = tiles already there after load.
+  const tiles = document.querySelector('.tiles');
+  const addTile = (name) => { const d = document.createElement('div'); d.className = 'tile'; d.innerHTML = '<span></span><button type="button"></button>';
+    d.firstChild.textContent = name; d.lastChild.setAttribute('aria-label', 'Remove ' + name); d.lastChild.onclick = () => d.remove(); tiles.appendChild(d); };
+  fetch('/scenario').then((r) => r.json()).then((sc) => { for (let i = 0; i < (sc.preTiles || 0); i++) addTile('left-over-' + i + '.png'); });
+  document.querySelector('input[type=file]').addEventListener('change', async (e) => {
+    const sc = await (await fetch('/scenario')).json();
+    for (const f of [...e.target.files]) {
+      await wait(200);
+      const r = await fetch('/backend-api/messaging/rooms/r1/files', { method: 'POST', body: f.name });
+      if (r.status === 200) addTile(f.name);
+    }
+  });
   // lateAtLoad: an EARLIER want_file ask's file lands lateAtLoad ms after we arrive, with no busy sign (live 5 Dec 00:02)
   fetch('/scenario').then((r) => r.json()).then(async (sc) => { if (sc.lateAtLoad) { await wait(sc.lateAtLoad); add(true, 'late file for the earlier ask <img src="/img/poster.png" width="300" height="300">'); } });
   // busyAtLoad: Dot is still working on an EARLIER ask when we arrive; its late answer lands busyAtLoad ms later
@@ -51,10 +65,13 @@ const PAGE = (avatar) => `<!doctype html><html><body>
   document.querySelector('[aria-label=Send]').onclick = async () => {
     window.__clicks.push('Send');
     const raw = box.innerText; box.innerHTML = '';
+    const sent = [...tiles.querySelectorAll('.tile span')].map((x) => x.textContent); tiles.innerHTML = '';
+    await fetch('/sent', { method: 'POST', body: JSON.stringify(sent) });
     const sc = await (await fetch('/scenario')).json();
     const typed = sc.renderMd ? md(raw) : esc(raw);
     if (sc.userBefore) add(false, sc.userBefore);              // แบงค์ typed just before our message landed
-    if (!sc.noEcho) add(false, typed);                         // noEcho: our message never shows
+    const chips = sent.filter((n) => !/\\.(png|jpe?g|webp)$/i.test(n)).map((n) => '<div class="chip">' + esc(n) + '</div>').join('');
+    if (!sc.noEcho) add(false, chips + typed);                 // noEcho: our message never shows
     if (sc.echoTwice) add(false, typed);                       // a 2nd bubble that also matches ours
     if (sc.otherKind) add(false, sc.otherKind, 'message-row system');   // a new article that is neither ours nor Dot
     for (const [k, r] of sc.replies.entries()) {
@@ -73,8 +90,11 @@ const PAGE = (avatar) => `<!doctype html><html><body>
 // start() → { port, url(path), dotUrl, markerSha, setScenario(s), close() }
 async function start() {
   let scenario = { replies: ['ok'] };
+  const sends = [];   // files carried by each Send click
   let port;
   const server = http.createServer((req, res) => {
+      if (req.url === '/backend-api/messaging/rooms/r1/files' && req.method === 'POST') { req.resume(); res.statusCode = scenario.uploadStatus || 200; res.setHeader('content-type', 'application/json'); return res.end('{"ok":true}'); }
+      if (req.url === '/sent' && req.method === 'POST') { let b = ''; req.on('data', (d) => { b += d; }); return req.on('end', () => { sends.push(JSON.parse(b || '[]')); res.end('ok'); }); }
       if (req.url === '/scenario') { res.setHeader('content-type', 'application/json'); return res.end(JSON.stringify(scenario)); }
       if (req.url === '/avatars/pv.png' || req.url === '/img/poster.png') { res.setHeader('content-type', 'image/png'); return res.end(PNG); }
       if (req.url === '/img/fake.png') { res.setHeader('content-type', 'image/png'); return res.end('<html>not an image</html>'); }
@@ -88,7 +108,7 @@ async function start() {
   return {
     port, url: (p) => `http://127.0.0.1:${port}${p}`, dotUrl: `http://127.0.0.1:${port}/dots/agent1~thread1`,
     markerSha: crypto.createHash('sha256').update(`http://127.0.0.1:${port}/avatars/pv.png`).digest('hex'),
-    setScenario: (s) => { scenario = s; }, close: () => new Promise((r) => server.close(r)),
+    setScenario: (s) => { scenario = s; }, close: () => new Promise((r) => server.close(r)), sends,
   };
 }
 module.exports = { start, PNG, PAGE };

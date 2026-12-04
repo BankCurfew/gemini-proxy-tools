@@ -47,7 +47,7 @@ async function fakeWindow(startUrl) {
 async function ask(text, opts = {}) {
   let held;
   const r = await D.runAsk({ from: 'dot-designer', text, files: opts.files || [], want_file: opts.want_file }, { ...cfg, ...(opts.cfg || {}) }, {
-    getWindow: async () => { held = await fakeWindow(opts.start); const rel = held.release; held.release = async () => { held.state = await held.page.evaluate(() => ({ clicks: window.__clicks, inputs: window.__inputs })).catch(() => null); held.lastSelf = await held.page.evaluate(() => { const a = [...document.querySelectorAll('article.self')].pop(); return a ? a.innerText : null; }).catch(() => null); await rel(); }; return held; },
+    getWindow: async () => { if (opts.page) { held = { page: opts.page, release: async () => {} }; return held; } held = await fakeWindow(opts.start); const rel = held.release; held.release = async () => { held.state = await held.page.evaluate(() => ({ clicks: window.__clicks, inputs: window.__inputs })).catch(() => null); held.lastSelf = await held.page.evaluate(() => { const a = [...document.querySelectorAll('article.self')].pop(); return a ? a.innerText : null; }).catch(() => null); await rel(); }; return held; },
   });
   return { ...r, page: held };
 }
@@ -344,4 +344,48 @@ test('T5030: pending file never lands within the idle wait → DOT_BUSY 75, noth
 test('T5030: want_file must be a boolean (request gate)', () => {
   assert.strictEqual(G.validateRequest('dot-designer', { id: 'abcdef12', from: 'dot-designer', text: 'hello there dot', want_file: 'yes' }, cfg).code, 'REQ_SHAPE');
   assert.ok(G.validateRequest('dot-designer', { id: 'abcdef12', from: 'dot-designer', text: 'hello there dot', want_file: true }, cfg).ok);
+});
+
+// ---------- T5030 uploads (live 5 Dec 01:15: Dot uploads to /backend-api/messaging/rooms/<room>/files, tile = "Remove <name>") ----------
+const upFile = (name, buf) => { const d = path.join(TMP, 'repos', 'Designer-Oracle', 'output'); fs.mkdirSync(d, { recursive: true }); const f = path.join(d, name); fs.writeFileSync(f, buf); return f; };
+const lastSend = () => fake.sends[fake.sends.length - 1];
+
+test('T5030 upload: 1 PNG → uploaded via the room files URL, tile seen, sent with the ask, OK (red before: ATTACH_STALL)', { skip }, async () => {
+  setScenario({ replies: ['got it'] });
+  const n0 = fake.sends.length;
+  const r = await ask('here is the logo file for the poster', { files: [upFile('logo-a.png', PNG)] });
+  assert.strictEqual(r.result.code, 'OK', JSON.stringify(r.result));
+  assert.strictEqual(fake.sends.length, n0 + 1); assert.deepStrictEqual(lastSend(), ['logo-a.png']);
+});
+
+test('T5030 upload: 3 files incl. .md → all three uploaded and sent once; the .md name chip in our bubble still matches', { skip }, async () => {
+  setScenario({ replies: ['got all three'] });
+  const files = [upFile('logo-b.png', PNG), upFile('logo-c.png', PNG), upFile('brief-notes.md', '# notes\nlayer order: title, date, venue\n')];
+  const r = await ask('three files for the asset pack, keep them', { files });
+  assert.strictEqual(r.result.code, 'OK', JSON.stringify(r.result));
+  assert.deepStrictEqual(lastSend(), ['logo-b.png', 'logo-c.png', 'brief-notes.md']);
+});
+
+test('T5030 upload rejected (no tile) → ATTACH_STALL, nothing sent, and the SAME tab\'s next ask carries only its own file', { skip }, async () => {
+  const page = await browser.newPage();
+  try {
+    setScenario({ replies: ['x'], uploadStatus: 500 });
+    const n0 = fake.sends.length;
+    const a = await ask('first ask whose upload fails', { page, files: [upFile('bad.png', PNG)], cfg: { reply_timeout_s: 5 } });
+    assert.strictEqual(a.result.code, 'ATTACH_STALL', JSON.stringify(a.result)); assert.strictEqual(fake.sends.length, n0, 'something was sent');
+    // the failed upload's file is now "in the tab" on the real page; simulate a stuck tile and ask again in the same tab
+    await page.evaluate(() => { const d = document.createElement('div'); d.className = 'tile'; d.innerHTML = '<span>bad.png</span><button aria-label="Remove bad.png"></button>'; document.querySelector('.tiles').appendChild(d); });
+    setScenario({ replies: ['second ok'] });
+    const b = await ask('second ask in the same tab, one good file', { page, files: [upFile('good.png', PNG)] });
+    assert.strictEqual(b.result.code, 'OK', JSON.stringify(b.result));
+    assert.deepStrictEqual(lastSend(), ['good.png'], 'a leftover upload went out with the next ask');
+  } finally { await page.close(); }
+});
+
+test('T5030 composer still has tiles after the fresh load → COMPOSER_DIRTY, nothing typed or sent', { skip }, async () => {
+  setScenario({ replies: ['x'], preTiles: 2 });
+  const n0 = fake.sends.length;
+  const r = await ask('an ask while the composer holds two files');
+  assert.strictEqual(r.result.code, 'COMPOSER_DIRTY', JSON.stringify(r.result)); assert.strictEqual(r.exit, 3);
+  assert.strictEqual(r.page.state.inputs, 0); assert.strictEqual(fake.sends.length, n0);
 });

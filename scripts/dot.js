@@ -33,16 +33,23 @@ const SEL = {
   send: 'main button[aria-label="Send"]',
   msg: 'main article[data-message-id]',
   fileInput: 'main input[type="file"]',
-  typing: '.typing-indicator',   // probe 4 Dec 23:50: 1 child + 0 px idle; 2 children + 56 px while Dot is working
+  typing: '.typing-indicator',
+  tile: '[aria-label^="Remove "]',   // live 5 Dec 01:15: one "Remove <file name>" button per attachment tile in the composer   // probe 4 Dec 23:50: 1 child + 0 px idle; 2 children + 56 px while Dot is working
 };
 
 function canonUrl(u) { try { const x = new URL(u); return x.origin + x.pathname; } catch { return ''; } }
+
+// attachment tiles in the composer (the textbox's container): one "Remove <name>" button each
+async function composerTiles(page) {
+  return page.evaluate((box, tile) => { const b = document.querySelector(box); if (!b) return -1; let c = b;
+    for (let i = 0; i < 6 && c.parentElement; i++) c = c.parentElement; return c.querySelectorAll(tile).length; }, SEL.composer, SEL.tile);
+}
 
 // §4: the page must be exactly the configured Dot thread AND show the account marker (sha256 of the profile name, computed
 // in the page; only a boolean leaves it). Anything else refuses before a single key is typed.
 async function verifyPage(page, cfg) {
   await page.setViewport({ width: 1400, height: 1000 }).catch(() => {});   // narrow slot windows collapse the sidebar (T4802)
-  if (canonUrl(page.url()) !== canonUrl(cfg.dot_url)) {
+  {   // T5030 5 Dec 01:15: ALWAYS a fresh load: the slot tab is reused and a stalled ask's uploads stayed in its composer
     await page.goto(cfg.dot_url, { waitUntil: 'domcontentloaded', timeout: 45000 }).catch(() => {});
     const until = Date.now() + 30000;
     while (Date.now() < until && canonUrl(page.url()) !== canonUrl(cfg.dot_url)) await sleep(500);   // /dots/home hop
@@ -118,8 +125,8 @@ const typedText = (t) => `${ASK_PREAMBLE}\n\n${t}`;
 
 // self = a user bubble of this account (class message-row self, no data-dot-message; probe 4 Dec 23:07). match = self AND its
 // innerText signature sigMatch()es wantSig, computed IN the page. sha8 = first 8 hex of sha256(signature) for the ledger.
-async function messages(page, wantSig = null) {
-  const fn = `async (sel, w) => {
+async function messages(page, wantSig = null, nameSigs = []) {
+  const fn = `async (sel, w, names) => {
     const sig = ${sig.toString()}; const sigMatch = ${sigMatch.toString()};
     const h8 = async (t) => { try { return [...new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(t)))].slice(0, 4).map((b) => b.toString(16).padStart(2, '0')).join(''); } catch (e) { return 'nosubtle'; } };
     const out = [];
@@ -128,12 +135,13 @@ async function messages(page, wantSig = null) {
       const imgs = [...a.querySelectorAll('img')].filter((im) => { const b = im.getBoundingClientRect(); return Math.max(im.naturalWidth || 0, b.width) >= 64 || Math.max(im.naturalHeight || 0, b.height) >= 64; }).length;
       const m = { id: a.getAttribute('data-message-id'), dot, self, imgs, len: (a.innerText || '').length,
         busy: !!a.querySelector('[aria-busy="true"], .result-streaming, [data-streaming="true"]'), match: false };
-      if (!dot && w !== null) { const s = sig(a.innerText); m.match = self && sigMatch(s, w); m.sha8 = await h8(s); }
+      if (!dot && w !== null) { let s = sig(a.innerText); const full = s; for (const n of names) if (n) s = s.split(n).join('');
+        m.match = self && sigMatch(s, w); m.sha8 = await h8(full); }
       out.push(m);
     }
     return out;
   }`;
-  return page.evaluate(`(${fn})(${JSON.stringify(SEL.msg)}, ${JSON.stringify(wantSig)})`);
+  return page.evaluate(`(${fn})(${JSON.stringify(SEL.msg)}, ${JSON.stringify(wantSig)}, ${JSON.stringify(nameSigs)})`);
 }
 
 // T5030 live 4 Dec 23:46: Dot answers "I'll recolor it and send a new file", goes quiet, and posts the image ~1.5 min later
@@ -214,21 +222,23 @@ async function attach(page, files, waitMs = 90000) {
     const input = await page.$(SEL.fileInput);
     if (!input) return { ok: false, code: 'NO_FILE_INPUT' };
     let done = 0;
-    const onRes = (r) => { if (/\/backend-api\/files(\/process_upload_stream)?$/.test(r.url().replace(/\?.*$/, '')) && r.request().method() !== 'GET' && r.status() === 200) done++; };
+    // live 5 Dec 01:15: Dot uploads to /backend-api/messaging/rooms/<room>/files (the old /backend-api/files never fired)
+    const onRes = (r) => { if (/\/backend-api\/(messaging\/rooms\/[^/]+\/)?files(\/process_upload_stream)?$/.test(r.url().replace(/\?.*$/, '')) && r.request().method() !== 'GET' && r.status() === 200) done++; };
     page.on('response', onRes);
-    const tiles0 = await page.evaluate(() => document.querySelectorAll('main [data-composer-attachments] > *, main [data-testid*="attachment"]').length);
+    const tiles0 = await composerTiles(page);
     await input.uploadFile(await browserPath(page, files[k]));
     const until = Date.now() + waitMs;
     let ok = false;
     while (Date.now() < until) {
-      const tiles = await page.evaluate(() => document.querySelectorAll('main [data-composer-attachments] > *, main [data-testid*="attachment"]').length);
-      if (done > 0 || tiles > tiles0) { ok = true; break; }
+      const tiles = await composerTiles(page);
+      if (done > 0 && tiles > tiles0) { ok = true; break; }   // uploaded AND shown as its own tile
       await sleep(500);
     }
     page.off('response', onRes);
     if (!ok) return { ok: false, code: 'ATTACH_STALL', at: k };
   }
-  return { ok: true };
+  const n = await composerTiles(page);
+  return n === files.length ? { ok: true } : { ok: false, code: 'ATTACH_COUNT', at: n };   // exactly our files, nothing else
 }
 
 async function clickSend(page) {
@@ -248,12 +258,12 @@ async function clickSend(page) {
 // done when unchanged for quiet_s and nothing streams. INTERLEAVED (nothing returned, a Dot answer to him would read as ours):
 // any 2nd new non-Dot article, even one that also matches, or one that is not ours. A lone new self bubble that does not
 // match yet gets 3 s to finish rendering before it counts. Ours never shows → NOT_SENT. seen = len + sha8 per new article.
-async function waitReply(page, baseIds, cfg, text, wantFile = false) {
+async function waitReply(page, baseIds, cfg, text, wantFile = false, fileNames = []) {
   const until = Date.now() + (cfg.reply_timeout_s || 300) * 1000, quiet = (cfg.reply_quiet_s || 20) * 1000, want = typedSig(text);
-  let sent = false, sig = '', since = Date.now(), dots = [], miss = 0;
+  let sent = false, shape = '', since = Date.now(), dots = [], miss = 0;
   const seenOf = (users) => users.map((m) => ({ len: m.len, sha8: m.sha8, match: m.match }));
   while (Date.now() < until) {
-    const all = await messages(page, want);   // DOM order
+    const all = await messages(page, want, fileNames.map(sig));   // DOM order
     const users = all.map((m, i) => ({ ...m, i })).filter((m) => !m.dot && !baseIds.has(m.id));
     const lone = users.length === 1 && users[0].self && !users[0].match;
     if (lone && !miss) miss = Date.now();
@@ -266,7 +276,7 @@ async function waitReply(page, baseIds, cfg, text, wantFile = false) {
     dots = all.slice(mine.i + 1).filter((m) => m.dot && !baseIds.has(m.id));
     const typing = await dotBusy(page);
     const s = dots.map((m) => `${m.id}:${m.len}:${m.busy}`).join('|') + (typing ? '|typing' : '');
-    if (s !== sig) { sig = s; since = Date.now(); }
+    if (s !== shape) { shape = s; since = Date.now(); }
     // want_file (live 5 Dec 00:02: the image came 78 s after Dot's "I'll check it" with NO busy sign on the page): not done
     // until a Dot message after ours carries an image; else TIMEOUT with what came so far
     else if (dots.length && !typing && !dots.some((m) => m.busy) && (!wantFile || dots.some((m) => m.imgs > 0)) && Date.now() - since >= quiet) return { ok: true, sent, ids: dots.map((m) => m.id) };
@@ -354,15 +364,18 @@ async function runAsk(req, cfg, deps = {}) {
       const st2 = await settleMessages(page, deps.settle);
       if (!st2.ok) return out('HISTORY_UNSETTLED', { exit: EXIT.WRONG_PAGE, files: fileMeta, nonget: nonGet });
     }
+    if ((await composerTiles(page)) !== 0) return out('COMPOSER_DIRTY', { exit: EXIT.WRONG_PAGE, files: fileMeta, nonget: nonGet });   // nothing typed
     const before = await riskyButtons(page);
     const baseIds = new Set((await messages(page)).map((m) => m.id));
     G.ledgerAppend(cfg, { ...base, code: 'SENDING', sent: true, files: fileMeta });   // counts toward the hourly cap from here
     const fill = await clearAndFill(page, typedText(req.text));
     if (!fill.ok) return out(fill.code, { exit: EXIT.ERROR, nonget: nonGet });
-    if (files.length) { const a = await attach(page, files.map((f) => f.real)); if (!a.ok) return out(a.code, { exit: EXIT.ERROR, nonget: nonGet }); }
+    // a failed upload/send must not leave files in the tab for the next ask: reload drops them (nothing was sent)
+    const drop = () => page.goto(cfg.dot_url, { waitUntil: 'domcontentloaded', timeout: 45000 }).catch(() => {});
+    if (files.length) { const a = await attach(page, files.map((f) => f.real)); if (!a.ok) { await drop(); return out(a.code, { exit: EXIT.ERROR, at: a.at, nonget: nonGet }); } }
     const s = await clickSend(page);
-    if (!s.ok) return out(s.code, { exit: EXIT.ERROR, nonget: nonGet });
-    const wr = await waitReply(page, baseIds, cfg, typedText(req.text), req.want_file === true);
+    if (!s.ok) { await drop(); return out(s.code, { exit: EXIT.ERROR, nonget: nonGet }); }
+    const wr = await waitReply(page, baseIds, cfg, typedText(req.text), req.want_file === true, files.map((f) => path.basename(f.real)));
     if (req.want_file === true) setPending(cfg, id, !wr.ok && wr.sent ? (await messages(page)).filter((m) => m.dot).map((m) => m.id) : null);
     const after = await riskyButtons(page);
     const dir = G.stateDir(cfg, 'inbox', id);
@@ -526,4 +539,4 @@ async function main() {
 }
 
 if (require.main === module) main().catch((e) => { console.error(`dot.js: ${e.message} · fix: see the line above; nothing was sent unless the result says sent`); process.exitCode = EXIT.ERROR; });
-module.exports = { ASK_PREAMBLE, typedText, dotBusy, waitDotIdle, sig, typedSig, sigMatch, SIG_MIN, settleMessages, verifyPage, riskyButtons, newRisky, messages, clearAndFill, clickSend, waitReply, readReply, runAsk, canonUrl, RISKY, SEL };
+module.exports = { composerTiles, ASK_PREAMBLE, typedText, dotBusy, waitDotIdle, sig, typedSig, sigMatch, SIG_MIN, settleMessages, verifyPage, riskyButtons, newRisky, messages, clearAndFill, clickSend, waitReply, readReply, runAsk, canonUrl, RISKY, SEL };
