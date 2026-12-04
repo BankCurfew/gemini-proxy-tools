@@ -107,3 +107,10 @@ test('PII in the ask: refused 2 at the bridge, the page never opened', { skip },
   const r = await dotsh('dot-designer', [`customer id ${d.join('')}${(11 - (s % 11)) % 10}`]);
   assert.strictEqual(r.code, 2, r.out + r.err); assert.match(r.out, /code: SCAN_HIT/);
 });
+
+test('a stopped bridge leaves no mosquitto_sub behind (4 Dec: 5 orphans from earlier runs)', { skip }, async () => {
+  const subs = () => spawnSync('ps', ['-eo', 'args'], { encoding: 'utf8' }).stdout.split('\n').filter((l) => l.startsWith('mosquitto_sub') && l.includes(`-p ${port} `)).length;
+  assert.strictEqual(subs(), 1, 'positive control: the running bridge has its subscriber');
+  bridge.kill('SIGTERM'); await new Promise((r) => bridge.on('close', r)); await sleep(500);
+  assert.strictEqual(subs(), 0);
+});
