@@ -1,0 +1,205 @@
+// dot-gates.js — T5030 security gates for the ChatGPT Dot bridge (security criteria 4 Dec 2569 21:2x, plan bob T5030).
+// Pure Node, no browser: everything here runs BEFORE anything reaches chatgpt.com (outbound) or an oracle (inbound).
+//   §1 outbound: text + every file through the fleet pre-push scanner (one gate, two callers: the real
+//      Admin-Oracle/scripts/pre-push-scan.sh on a throwaway repo, never a copy of its patterns) · file allowlist by
+//      type + path + size, realpath, symlinks refused, deny list (security, ssh, claude, ψ, relay/dead-letter, .env)
+//   §3 inbound: the same scan on Dot's reply · downloads to a 0700 quarantine, magic-byte type check, sha256
+//   §5 one request at a time (lock), per-hour cap, request ledger with codes/sha only (never the content)
+'use strict';
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const crypto = require('crypto');
+const { spawnSync } = require('child_process');
+
+const HOME = os.homedir();
+const CONFIG = process.env.DOT_CONFIG || path.join(__dirname, 'dot.config.json');
+
+// Exit codes (poster.js family): 0 ok · 1 error · 2 refused by a gate · 3 wrong page/account (nothing typed) ·
+// 4 sent, no reply before the timeout · 75 busy (lock or slot held, nothing sent, retry later)
+const EXIT = { OK: 0, ERROR: 1, REFUSED: 2, WRONG_PAGE: 3, TIMEOUT: 4, BUSY: 75 };
+
+function loadConfig(file = CONFIG) {
+  const c = JSON.parse(fs.readFileSync(file, 'utf8'));
+  const exp = (p) => String(p).replace(/^~(?=\/|$)/, HOME);
+  c.state_dir = exp(c.state_dir || '~/.oracle/dot');
+  if (process.env.DOT_STATE_DIR) c.state_dir = process.env.DOT_STATE_DIR;   // tests only
+  c.allowed_roots = (c.allowed_roots || []).map(exp);
+  c.scanner = exp(process.env.DOT_SCANNER || c.scanner);
+  if (process.env.DOT_SLOT) c.slot = process.env.DOT_SLOT;   // e.g. dev probes from its own slot L1
+  return c;
+}
+
+function stateDir(cfg, ...sub) {
+  const d = path.join(cfg.state_dir, ...sub);
+  fs.mkdirSync(d, { recursive: true, mode: 0o700 });
+  fs.chmodSync(d, 0o700);
+  return d;
+}
+
+const sha256 = (buf) => crypto.createHash('sha256').update(buf).digest('hex');
+
+// ---------- §1 files: type, path, size ----------
+const TYPES = { png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', webp: 'image/webp', pdf: 'application/pdf', txt: 'text/plain', md: 'text/markdown' };
+
+// Real type from the first bytes; text = valid UTF-8 with no NUL. null = not an allowed type.
+function magicType(buf) {
+  if (buf.length >= 8 && buf.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))) return 'png';
+  if (buf.length >= 3 && buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) return 'jpg';
+  if (buf.length >= 12 && buf.subarray(0, 4).toString('latin1') === 'RIFF' && buf.subarray(8, 12).toString('latin1') === 'WEBP') return 'webp';
+  if (buf.length >= 5 && buf.subarray(0, 5).toString('latin1') === '%PDF-') return 'pdf';
+  if (buf.includes(0)) return null;
+  try { new TextDecoder('utf-8', { fatal: true }).decode(buf); return 'text'; } catch { return null; }
+}
+const extKind = (ext) => (ext === 'txt' || ext === 'md' ? 'text' : ext === 'jpeg' ? 'jpg' : ext);
+
+// Deny list on the REAL path (after realpath): any of these anywhere refuses, even inside an allowed root.
+function deniedWhy(real) {
+  const segs = real.split(path.sep);
+  if (real.startsWith(path.join(HOME, '.oracle/security') + path.sep) || real === path.join(HOME, '.oracle/security')) return 'oracle-security';
+  if (segs.includes('.ssh')) return 'ssh';
+  if (segs.includes('.claude')) return 'claude';
+  if (segs.includes('ψ')) return 'psi';
+  if (segs.some((s) => /^(relay|dead-?letter|outbox)$/i.test(s)) || /relay|dead-?letter/i.test(path.basename(real))) return 'relay-state';
+  if (/^\.env(\.|$)/.test(path.basename(real)) || segs.includes('mqtt-credentials')) return 'env';
+  return null;
+}
+
+// file → { ok, code, real, kind, size, sha256 } · codes: FILE_MISSING, FILE_SYMLINK, FILE_DENIED:<why>, FILE_ROOT,
+// FILE_TYPE, FILE_MAGIC, FILE_SIZE. Symlinks are refused anywhere in the path (resolve, compare, refuse).
+function checkFile(p, cfg) {
+  const abs = path.resolve(p);
+  let st;
+  try { st = fs.lstatSync(abs); } catch { return { ok: false, code: 'FILE_MISSING' }; }
+  if (st.isSymbolicLink()) return { ok: false, code: 'FILE_SYMLINK' };
+  let real;
+  try { real = fs.realpathSync(abs); } catch { return { ok: false, code: 'FILE_MISSING' }; }
+  if (real !== abs) return { ok: false, code: 'FILE_SYMLINK' };   // a symlinked directory on the way
+  if (!st.isFile()) return { ok: false, code: 'FILE_TYPE' };
+  const why = deniedWhy(real);
+  if (why) return { ok: false, code: `FILE_DENIED:${why}` };
+  if (!cfg.allowed_roots.some((r) => inRoot(real, r))) return { ok: false, code: 'FILE_ROOT' };
+  const ext = path.extname(real).slice(1).toLowerCase();
+  if (!TYPES[ext]) return { ok: false, code: 'FILE_TYPE' };
+  const max = (cfg.max_file_mb || 20) * 1024 * 1024;
+  if (st.size > max || st.size === 0) return { ok: false, code: 'FILE_SIZE' };
+  const buf = fs.readFileSync(real);
+  if (magicType(buf) !== extKind(ext)) return { ok: false, code: 'FILE_MAGIC' };
+  return { ok: true, code: 'OK', real, kind: extKind(ext), size: st.size, sha256: sha256(buf) };
+}
+
+// An allowed root is a directory pattern: a plain dir, or one with ONE '*' segment (repo name), e.g.
+// /home/x/repos/github.com/BankCurfew/*/output → any repo's output/**.
+function inRoot(real, root) {
+  const rs = root.split(path.sep), fs_ = real.split(path.sep);
+  if (fs_.length <= rs.length) return false;
+  return rs.every((seg, i) => seg === '*' ? fs_[i] && !fs_[i].startsWith('.') : seg === fs_[i]);
+}
+
+// ---------- §1/§3 the scan: the real fleet scanner on a throwaway repo ----------
+// Pass = scanner rc 0 AND its summary says it scanned at least the files we wrote AND KNOWN_PII checked ≥1 commit.
+// Anything else = refuse (the scanner returns 0 on its own instrument failure, so rc 0 alone is not a pass).
+// Images cannot be read for text; their embedded strings (metadata, XMP) and their names are scanned. PDFs via pdftotext.
+function scan({ text, files = [] }, cfg) {
+  const work = fs.mkdtempSync(path.join(stateDir(cfg, 'scan'), 'r-'));
+  try {
+    const d = path.join(work, 'dot'); fs.mkdirSync(d);
+    const parts = [['request.txt', `${text || ''}\n${files.map((f) => path.basename(f.real || f)).join('\n')}\n`]];
+    files.forEach((f, i) => {
+      const real = f.real || f, kind = f.kind || magicType(fs.readFileSync(real));
+      if (kind === 'text') parts.push([`f${i}.txt`, fs.readFileSync(real, 'utf8')]);
+      else if (kind === 'pdf') {
+        const r = spawnSync('pdftotext', ['-q', real, '-'], { encoding: 'utf8', timeout: 60000, maxBuffer: 64 << 20 });
+        if (r.status !== 0) throw Object.assign(new Error('pdftotext failed'), { code: 'SCAN_UNTESTED' });
+        parts.push([`f${i}.pdf.txt`, r.stdout || ' ']);
+      } else parts.push([`f${i}.strings.txt`, printableRuns(fs.readFileSync(real)) || ' ']);
+    });
+    for (const [n, body] of parts) fs.writeFileSync(path.join(d, n), body);
+    const git = (...a) => spawnSync('/usr/bin/git', ['-c', 'core.hooksPath=/dev/null', '-c', 'user.email=dot@local', '-c', 'user.name=dot', ...a], { cwd: work, encoding: 'utf8' });
+    if (git('init', '-q').status || git('add', '-A').status || git('commit', '-qm', 'dot').status) throw Object.assign(new Error('scan repo'), { code: 'SCAN_UNTESTED' });
+    const sha = git('rev-parse', 'HEAD').stdout.trim();
+    const r = spawnSync('bash', [cfg.scanner, 'origin', 'dot-local'], { cwd: work, input: `refs/heads/r ${sha} refs/heads/r ${'0'.repeat(40)}\n`, encoding: 'utf8', timeout: 180000, maxBuffer: 16 << 20 });
+    const out = `${r.stdout || ''}\n${r.stderr || ''}`;
+    if (r.status === 1) {
+      const m = out.match(/BLOCKED — (\d+) hit/);
+      return { ok: false, code: 'SCAN_HIT', hits: m ? +m[1] : 1 };
+    }
+    const scanned = +((out.match(/T988: (\d+) file\(s\) scanned/) || [])[1] || 0);
+    const kp = +((out.match(/KNOWN_PII: (\d+) commit\(s\) checked/) || [])[1] || 0);
+    if (r.status === 0 && scanned >= parts.length && kp >= 1 && /, 0 hits/.test(out)) return { ok: true, code: 'OK', hits: 0, scanned };
+    return { ok: false, code: 'SCAN_UNTESTED', hits: 0, rc: r.status };
+  } catch (e) {
+    return { ok: false, code: e.code || 'SCAN_UNTESTED', hits: 0 };
+  } finally { fs.rmSync(work, { recursive: true, force: true }); }
+}
+
+function printableRuns(buf, min = 6) {
+  const out = []; let cur = '';
+  for (const b of buf) { if (b >= 0x20 && b < 0x7f) cur += String.fromCharCode(b); else { if (cur.length >= min) out.push(cur); cur = ''; } }
+  if (cur.length >= min) out.push(cur);
+  return out.join('\n').slice(0, 2 << 20);
+}
+
+// ---------- §5 lock, hourly cap, ledger ----------
+// One holder: O_EXCL lock file with pid + start time. A dead holder (pid gone, or pid reused) is taken over.
+function takeLock(cfg, who) {
+  const f = path.join(stateDir(cfg), 'dot.lock');
+  for (let i = 0; i < 2; i++) {
+    try {
+      const fd = fs.openSync(f, 'wx', 0o600);
+      fs.writeSync(fd, JSON.stringify({ pid: process.pid, start: pidStart(process.pid), who, at: new Date().toISOString() }));
+      fs.closeSync(fd);
+      return { ok: true, release: () => { try { const h = JSON.parse(fs.readFileSync(f, 'utf8')); if (h.pid === process.pid) fs.unlinkSync(f); } catch {} } };
+    } catch (e) {
+      if (e.code !== 'EEXIST') throw e;
+      let h = null; try { h = JSON.parse(fs.readFileSync(f, 'utf8')); } catch {}
+      if (h && pidStart(h.pid) !== null && pidStart(h.pid) === h.start) return { ok: false, code: 'BUSY', holder: { pid: h.pid, who: h.who, at: h.at } };
+      try { fs.renameSync(f, `${f}.stale-${Date.now()}`); } catch {}
+    }
+  }
+  return { ok: false, code: 'BUSY' };
+}
+function pidStart(pid) { try { return +fs.readFileSync(`/proc/${pid}/stat`, 'utf8').replace(/^.*\) /, '').split(' ')[19]; } catch { return null; } }
+
+function ledgerFile(cfg) { return path.join(stateDir(cfg), 'ledger.jsonl'); }
+function ledgerAppend(cfg, row) {
+  fs.appendFileSync(ledgerFile(cfg), JSON.stringify({ ts: new Date().toISOString(), ...row }) + '\n', { mode: 0o600 });
+}
+// Counts every request that reached the browser (sent or attempted) in the last hour; refused-at-gate rows do not count.
+function capCheck(cfg, now = Date.now()) {
+  let n = 0;
+  try {
+    for (const l of fs.readFileSync(ledgerFile(cfg), 'utf8').split('\n')) {
+      if (!l) continue;
+      try { const r = JSON.parse(l); if (r.sent && now - Date.parse(r.ts) < 3600e3) n++; } catch {}
+    }
+  } catch {}
+  const cap = cfg.hourly_cap || 12;
+  return n >= cap ? { ok: false, code: 'CAP', n, cap } : { ok: true, n, cap };
+}
+
+// ---------- §5 request validation ----------
+// The MQTT topic carries the broker-verified username (ACL: a user may write only oracle/dot/request/<itself>).
+// from must equal that user, the user must be on the bridge's allowlist, id is our own shape, text bounded.
+function validateRequest(topicUser, msg, cfg) {
+  if (!msg || typeof msg !== 'object') return { ok: false, code: 'REQ_SHAPE' };
+  if (!(cfg.allowed_users || []).includes(topicUser)) return { ok: false, code: 'REQ_USER' };
+  if (msg.from !== topicUser) return { ok: false, code: 'REQ_FROM' };
+  if (typeof msg.id !== 'string' || !/^[A-Za-z0-9_-]{6,64}$/.test(msg.id)) return { ok: false, code: 'REQ_ID' };
+  if (typeof msg.text !== 'string' || !msg.text.trim() || msg.text.length > (cfg.max_text_chars || 8000)) return { ok: false, code: 'REQ_TEXT' };
+  if (msg.files !== undefined && (!Array.isArray(msg.files) || msg.files.length > (cfg.max_files || 4) || msg.files.some((f) => typeof f !== 'string'))) return { ok: false, code: 'REQ_FILES' };
+  return { ok: true };
+}
+
+// ---------- §3 inbound files: quarantine ----------
+// Writes a downloaded buffer into the request's 0700 quarantine dir only if its real type is allowed; never executable.
+function quarantineFile(dir, idx, buf) {
+  const kind = magicType(buf);
+  const ext = { png: 'png', jpg: 'jpg', webp: 'webp', pdf: 'pdf' }[kind];
+  if (!ext) return { ok: false, code: 'IN_TYPE', size: buf.length };
+  const f = path.join(dir, `dot-file-${idx}.${ext}`);
+  fs.writeFileSync(f, buf, { mode: 0o600 });
+  return { ok: true, path: f, kind, size: buf.length, sha256: sha256(buf) };
+}
+
+module.exports = { EXIT, TYPES, loadConfig, stateDir, sha256, magicType, deniedWhy, checkFile, inRoot, scan, printableRuns, takeLock, pidStart, ledgerAppend, capCheck, validateRequest, quarantineFile };

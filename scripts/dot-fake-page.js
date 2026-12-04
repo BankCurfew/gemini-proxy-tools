@@ -1,0 +1,54 @@
+// dot-fake-page.js — T5030 TEST ONLY: a local page shaped like the ChatGPT Dot thread (probe 4 Dec 22:0x) for dot-page.test.js
+// and dot-e2e.test.js. Records every input/click in window.__inputs / window.__clicks. Never loaded by the bridge in prod.
+'use strict';
+const http = require('http');
+const crypto = require('crypto');
+const PNG = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.from('IHDR'), Buffer.alloc(200, 7)]);
+const PAGE = (avatar) => `<!doctype html><html><body>
+<nav><button aria-label="Open profile menu"><span></span><img alt="" src="${avatar}" width="24" height="24"></button><a>Dot</a></nav>
+<main>
+  <div id="log"></div>
+  <form onsubmit="return false"><div role="textbox" aria-label="Message" class="ProseMirror" contenteditable="true"></div>
+  <input type="file"><button type="button" aria-label="Send">↑</button></form>
+  <button type="button" aria-label="Connect" onclick="window.__clicks.push('Connect')">Connect</button>
+</main>
+<script>
+  window.__clicks = []; window.__inputs = 0; let n = 0;
+  const box = document.querySelector('[role=textbox]'); box.addEventListener('input', () => window.__inputs++);
+  box.addEventListener('beforeinput', () => window.__inputs++);
+  const add = (dot, html) => { const a = document.createElement('article'); a.setAttribute('data-message-id', 'm' + (++n));
+    a.setAttribute('data-dot-message', dot ? 'true' : 'false'); a.innerHTML = html; document.getElementById('log').appendChild(a); return a; };
+  add(true, 'Hi! I am your dot.');
+  document.querySelector('[aria-label=Send]').onclick = async () => {
+    window.__clicks.push('Send');
+    add(false, box.innerText.replace(/</g, '&lt;')); box.innerHTML = '';
+    const sc = await (await fetch('/scenario')).json();
+    for (const r of sc.replies) { await new Promise((z) => setTimeout(z, 300)); add(true, r); }
+    if (sc.risky) { const b = document.createElement('button'); b.setAttribute('aria-label', sc.risky); b.textContent = sc.risky;
+      b.onclick = () => window.__clicks.push(sc.risky); document.querySelector('main').appendChild(b); }
+  };
+</script></body></html>`;
+
+
+// start() → { port, url(path), dotUrl, markerSha, setScenario(s), close() }
+async function start() {
+  let scenario = { replies: ['ok'] };
+  let port;
+  const server = http.createServer((req, res) => {
+      if (req.url === '/scenario') { res.setHeader('content-type', 'application/json'); return res.end(JSON.stringify(scenario)); }
+      if (req.url === '/avatars/pv.png' || req.url === '/img/poster.png') { res.setHeader('content-type', 'image/png'); return res.end(PNG); }
+      if (req.url === '/img/fake.png') { res.setHeader('content-type', 'image/png'); return res.end('<html>not an image</html>'); }
+      if (req.url.startsWith('/dots/agent1~thread1') || req.url.startsWith('/dots/other~thread9')) { res.setHeader('content-type', 'text/html'); return res.end(PAGE(`http://127.0.0.1:${port}/avatars/pv.png`)); }
+      if (req.url.startsWith('/dots/gone~x')) { res.statusCode = 302; res.setHeader('location', '/dots/home'); return res.end(); }
+      if (req.url.startsWith('/dots/home')) { res.setHeader('content-type', 'text/html'); return res.end('<html><body>home</body></html>'); }
+      if (req.url.startsWith('/wrong-avatar')) { res.setHeader('content-type', 'text/html'); return res.end(PAGE(`http://127.0.0.1:${port}/img/poster.png`)); }
+      res.statusCode = 404; res.end('no');
+    });
+  await new Promise((r) => server.listen(0, '127.0.0.1', r)); port = server.address().port;
+  return {
+    port, url: (p) => `http://127.0.0.1:${port}${p}`, dotUrl: `http://127.0.0.1:${port}/dots/agent1~thread1`,
+    markerSha: crypto.createHash('sha256').update(`http://127.0.0.1:${port}/avatars/pv.png`).digest('hex'),
+    setScenario: (s) => { scenario = s; }, close: () => new Promise((r) => server.close(r)),
+  };
+}
+module.exports = { start, PNG, PAGE };

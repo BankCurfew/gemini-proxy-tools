@@ -1,0 +1,20 @@
+{
+  "_comment": "T5030 ChatGPT Dot bridge. dot_url = the Dot thread (/dots/<agent>~<thread>; /dots/<agent> alone redirects there via /dots/home, probe 4 Dec 22:0x). account_marker_sha256 = sha256 of the profile-button avatar URL (second check; the thread URL is account-bound and is the first). allowed_users = MQTT usernames that may ask (each may write only oracle/dot/request/<itself>, broker ACL).",
+  "cdp_url": "http://localhost:9222",
+  "slot": "L4",
+  "dot_url": "https://chatgpt.com/dots/f1b6d78d52d0b7a66dcdf821b8912b359ba32eae015995a47f350944949004fd~6b12c789d058819b979fdafefab3beef",
+  "account_marker_sha256": "3bd8c8bde227f957c53676e2788ad0ecb5042b2db3d9e9e87102bfce73524dc9",
+  "state_dir": "~/.oracle/dot",
+  "scanner": "~/repos/github.com/BankCurfew/Admin-Oracle/scripts/pre-push-scan.sh",
+  "allowed_roots": ["~/repos/github.com/BankCurfew/*/output", "~/.oracle/dot/scratch"],
+  "max_file_mb": 20,
+  "max_files": 4,
+  "max_text_chars": 8000,
+  "hourly_cap": 12,
+  "reply_timeout_s": 300,
+  "reply_quiet_s": 20,
+  "allowed_users": ["dot-designer"],
+  "mqtt_host": "127.0.0.1",
+  "mqtt_port": 1883,
+  "bridge_user": "dot-bridge"
+}
