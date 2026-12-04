@@ -441,3 +441,14 @@ test('T5030: pending file guard default is 180 s (designer: DOT_BUSY for 10 min 
   assert.strictEqual(b.result.code, 'DOT_BUSY', JSON.stringify(b.result)); assert.strictEqual(b.result.pending, 'earlier', 'refused by the pending guard, not the idle wait');
   clearPending();
 });
+
+test('T5030 security L1: two chips with the SAME name in the reply → both refused CHIP_DUP_NAME, never clicked; the unique one still lands', { skip }, async () => {
+  clearPending();
+  const files = { d1: { name: 'a.json', body: '{"n":1}' }, d2: { name: 'a.json', body: '{"n":2}' }, d3: { name: 'b.txt', body: 'unique' } };
+  setScenario({ files, replies: [`two with one name ${chip('d1', 'a.json')} ${chip('d2', 'a.json')} and ${chip('d3', 'b.txt')}`] });
+  const r = await ask('send a json twice and one text file');
+  assert.strictEqual(r.result.code, 'OK', JSON.stringify(r.result));
+  assert.deepStrictEqual([...r.result.files_dropped].sort(), ['CHIP_DUP_NAME', 'CHIP_DUP_NAME']);
+  assert.strictEqual(r.result.files_in.length, 1); assert.strictEqual(r.result.files_in[0].sha256, G.sha256(Buffer.from('unique')));
+  assert.strictEqual(r.page.state.clicks.filter((c) => c === 'chip').length, 1);
+});

@@ -208,6 +208,28 @@ test.after(() => fs.rmSync(TMP, { recursive: true, force: true }));
 // bob 5 Dec 02:5x (after dev's probe set Browser.setDownloadBehavior = แบงค์'s whole Chrome for ~2 min): the bridge sends
 // tab-scoped CDP only. Any CDP command in a browser-wide domain (Browser.*, Storage.clear*, SystemInfo.*, or Target.* other
 // than attach/detach) in the bridge's code fails this test. Control: the same check on a planted line must fail.
+// security #87 C1 (5 Dec 03:3x, proven in their headless Chromium): each row passed svgUnsafe @7f6ae48; 2 ran / fetched.
+test('T5030 security C1: prefixed elements, CSS escapes, image-set, src(), prefixed href animate, prefixed on* → IN_SVG_UNSAFE', () => {
+  const d = G.stateDir(cfg, 'inbox', 'qsvg2');
+  const NS = 'xmlns="http://www.w3.org/2000/svg"';
+  const rows = [
+    `<svg ${NS} xmlns:x="http://www.w3.org/2000/svg"><x:script>alert(1)</x:script></svg>`,
+    `<svg ${NS} xmlns:x="http://www.w3.org/2000/svg"><x:foreignObject><div>x</div></x:foreignObject></svg>`,
+    `<svg ${NS}><rect style="fill:\\75 rl(http://evil.example/p)"/></svg>`,
+    `<svg ${NS}><style>rect{fill:image-set("http://evil.example/p.png" 1x)}</style><rect/></svg>`,
+    `<svg ${NS}><style>@im\\port "http://evil.example/a.css";</style></svg>`,
+    `<svg ${NS} xmlns:l="http://www.w3.org/1999/xlink"><animate attributeName="l:href" values="https://evil.example/s.svg"/></svg>`,
+    `<svg ${NS}><style>rect{fill:src("http://evil.example/p")}</style></svg>`,
+    `<svg ${NS} xmlns:x="http://www.w3.org/2000/svg"><rect x:onclick="alert(1)"/></svg>`,
+    `<svg ${NS}><iframe src="https://evil.example"/></svg>`,
+    `<svg ${NS}><unknownthing/></svg>`,
+  ];
+  rows.forEach((u, k) => assert.strictEqual(G.quarantineFile(d, k, Buffer.from(u), 'x.svg').code, 'IN_SVG_UNSAFE', u));
+  // still allowed: a real icon (gradient, clip, text, use #id, filter, data:image)
+  const ok = `<?xml version="1.0" encoding="UTF-8"?>\n<!-- icon --><svg ${NS} xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 24 24"><title>mark</title><defs><linearGradient id="g"><stop offset="0" stop-color="#D31145"/></linearGradient><clipPath id="c"><circle cx="12" cy="12" r="10"/></clipPath><filter id="f"><feGaussianBlur stdDeviation="1"/></filter></defs><g clip-path="url(#c)" filter="url(#f)"><path d="M0 0h24v24H0z" fill="url(#g)"/><polygon points="1,1 2,2 3,1"/><text x="2" y="20">AIA<tspan>x</tspan></text></g><use xlink:href="#c"/><image href="data:image/png;base64,iVBORw0KGgo=" width="1" height="1"/><style>path{stroke:#000}</style></svg>`;
+  const q = G.quarantineFile(d, 50, Buffer.from(ok), 'mark.svg'); assert.ok(q.ok, JSON.stringify(q));
+});
+
 test('bridge sends no browser-wide CDP command (Browser.*, Storage.clear*, Target.* besides attach) — control: planted line caught', () => {
   const wide = /['"`](Browser\.\w+|Storage\.clear\w*|SystemInfo\.\w+|Target\.(?!attachToTarget|detachFromTarget)\w+)['"`]/g;
   const hits = (src) => [...src.replace(/^\s*\/\/.*$/gm, '').matchAll(wide)].map((m) => m[1]);

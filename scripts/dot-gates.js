@@ -202,20 +202,27 @@ function validateRequest(topicUser, msg, cfg) {
 // .json must parse · .svg must be an <svg> document with NO active or external content: refused, never rewritten.
 const TEXT_EXT = { txt: 'txt', md: 'md', json: 'json', svg: 'svg' };
 const SVG_DOC = /^\s*(<\?xml[^>]*\?>\s*)?(<!--[\s\S]*?-->\s*)*<svg[\s>/]/i;
+// security #87 C1 (5 Dec): a deny list missed <x:script> (prefix bound to the svg namespace RAN in Chromium), CSS escapes
+// (\75 rl( fetched), image-set( fetched. Elements are now an ALLOWLIST of unprefixed names; any backslash, image-set, src(
+// or @import anywhere refuses; any on* attribute (prefixed too); any set/animate whose attributeName contains href.
+const SVG_ELEMENTS = new Set(['svg', 'g', 'path', 'rect', 'circle', 'ellipse', 'line', 'polyline', 'polygon', 'text', 'tspan', 'textPath',
+  'defs', 'linearGradient', 'radialGradient', 'stop', 'clipPath', 'mask', 'pattern', 'use', 'symbol', 'marker', 'image', 'title', 'desc',
+  'style', 'filter', 'metadata']);
 const SVG_UNSAFE = [
   /<!DOCTYPE|<!ENTITY/i,                                   // entities = file/URL reads
-  /<\s*(script|foreignObject|iframe|embed|object|audio|video|link|meta|base|handler|listener)\b/i,
-  /[\s"'/]on[a-z]+\s*=/i,                                  // event attributes
-  /<\s*(set|animate)\b[^>]*attributeName\s*=\s*["']?(xlink:)?href/i,
-  /@import/i,
+  /[\s"'/:]on[a-z]+\s*=/i,                                 // event attributes, prefixed ones too (x:onclick)
+  /<\s*(set|animate\w*)\b[^>]*attributeName\s*=\s*["']?[^"'\s>]*href/i,
+  /@import|image-set|src\(/i,
+  /\\/,                                                    // CSS escapes (\75 rl( = url(), @im\port): no backslash at all
 ];
 function svgUnsafe(text) {
   // entities first (&#106;avascript:), so the checks see what a renderer would
   const t = text.replace(/&#x([0-9a-f]+);?/gi, (_, h) => String.fromCodePoint(parseInt(h, 16))).replace(/&#(\d+);?/g, (_, d) => String.fromCodePoint(+d));
   if (SVG_UNSAFE.some((re) => re.test(t))) return true;
+  for (const m of t.matchAll(/<\s*([^\s/>!?]+)/g)) if (!(SVG_ELEMENTS.has(m[1]) || /^fe[A-Z]\w*$/.test(m[1]))) return true;   // prefixed = not in the set
   if (/javascript:|vbscript:/i.test(t.replace(/[\s\x00-\x1f]+/g, ''))) return true;
   const okRef = (v) => /^#/.test(v) || /^data:image\/(png|jpe?g|webp|gif);base64,/i.test(v);
-  for (const m of t.matchAll(/(?:xlink:)?href\s*=\s*("([^"]*)"|'([^']*)'|([^\s>]+))/gi)) if (!okRef((m[2] ?? m[3] ?? m[4] ?? '').trim())) return true;
+  for (const m of t.matchAll(/(?:[\w.-]+:)?href\s*=\s*("([^"]*)"|'([^']*)'|([^\s>]+))/gi)) if (!okRef((m[2] ?? m[3] ?? m[4] ?? '').trim())) return true;
   for (const m of t.matchAll(/url\(\s*(["']?)([^)"']*)\1\s*\)/gi)) if (!okRef(m[2].trim())) return true;
   return false;
 }

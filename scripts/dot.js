@@ -330,7 +330,11 @@ async function fetchChips(page, names, maxBytes, waitMs = 20000) {
   const cdp = await page.target().createCDPSession();
   try {
     await cdp.send('Page.setDownloadBehavior', { behavior: 'deny' });
+    // security #87 L1: the chip button's id is a React id, not the file id, so the file is bound by name. A name that occurs
+    // twice in the reply could bind to the other file: both refused, never clicked.
+    const dup = (n) => names.filter((x) => x === n).length > 1;
     for (let i = 0; i < names.length; i++) {
+      if (dup(names[i])) { out.push({ err: 'CHIP_DUP_NAME', name: names[i] }); continue; }
       let want = null;
       const onRes = async (r) => {
         try {
@@ -347,7 +351,9 @@ async function fetchChips(page, names, maxBytes, waitMs = 20000) {
         while (!want && Date.now() < until) await sleep(250);
         if (want) {
           const r = await page.evaluate(async (u, max) => {
-            try { const x = await fetch(u); if (!x.ok) return { err: `http ${x.status}` }; const b = new Uint8Array(await x.arrayBuffer()); if (b.length > max) return { err: 'size' };
+            try { const x = await fetch(u); if (!x.ok) return { err: `http ${x.status}` };
+              if (+(x.headers.get('content-length') || 0) > max) return { err: 'size' };   // security #87 L2: before reading the body
+              const b = new Uint8Array(await x.arrayBuffer()); if (b.length > max) return { err: 'size' };
               let s = ''; for (let k = 0; k < b.length; k += 0x8000) s += String.fromCharCode(...b.subarray(k, k + 0x8000)); return { b64: btoa(s) }; } catch (e) { return { err: 'fetch' }; }
           }, want, maxBytes);
           got = r.b64 !== undefined ? { buf: Buffer.from(r.b64, 'base64') } : { err: r.err };
