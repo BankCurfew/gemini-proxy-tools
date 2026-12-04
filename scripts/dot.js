@@ -3,7 +3,7 @@
 // this bridge touches the browser, in its OWN slot window on :9222 (GR#5 carve-out, cdp-window.mjs), never แบงค์'s tabs.
 //
 //   node dot.js bridge                     MQTT loop: oracle/dot/request/<user> → Dot → oracle/dot/reply/<user>/<id>
-//   node dot.js client [--file f]... -- <text>   (dot.sh) publish one ask as $DOT_USER, wait, print the reply AS DATA
+//   node dot.js client [--want-file] [--file f]... -- <text>   (dot.sh) publish one ask as $DOT_USER, wait, print the reply AS DATA
 //   node dot.js ask --from <user> [--id x] [--file f]... -- <text>   one ask in-process (bridge internals; tests)
 //   node dot.js check                      open the Dot page and verify URL + account marker; types nothing
 //
@@ -110,6 +110,10 @@ function sigMatch(a, b) {
   return prev[b.length] <= tol;
 }
 const SIG_MIN = 12;
+// security 2df5a40a (bob, 4 Dec 23:53): Dot can search แบงค์'s other chats/projects/memory → every bridged ask starts with
+// this fixed line, outside the oracle's control (a soft control: Dot is a model). The own-bubble match covers it too.
+const ASK_PREAMBLE = 'For this request use only what is in this message and its files. Do not search, use or quote my other chats, projects or memory.';
+const typedText = (t) => `${ASK_PREAMBLE}\n\n${t}`;
 
 // self = a user bubble of this account (class message-row self, no data-dot-message; probe 4 Dec 23:07). match = self AND its
 // innerText signature sigMatch()es wantSig, computed IN the page. sha8 = first 8 hex of sha256(signature) for the ledger.
@@ -120,7 +124,8 @@ async function messages(page, wantSig = null) {
     const out = [];
     for (const a of document.querySelectorAll(sel)) {
       const dot = a.getAttribute('data-dot-message') === 'true', self = !dot && a.classList.contains('self');
-      const m = { id: a.getAttribute('data-message-id'), dot, self, len: (a.innerText || '').length,
+      const imgs = [...a.querySelectorAll('img')].filter((im) => { const b = im.getBoundingClientRect(); return Math.max(im.naturalWidth || 0, b.width) >= 64 || Math.max(im.naturalHeight || 0, b.height) >= 64; }).length;
+      const m = { id: a.getAttribute('data-message-id'), dot, self, imgs, len: (a.innerText || '').length,
         busy: !!a.querySelector('[aria-busy="true"], .result-streaming, [data-streaming="true"]'), match: false };
       if (!dot && w !== null) { const s = sig(a.innerText); m.match = self && sigMatch(s, w); m.sha8 = await h8(s); }
       out.push(m);
@@ -145,6 +150,19 @@ async function waitDotIdle(page, { waitMs = 60000, stableMs = 5000 } = {}) {
     await sleep(500);
   }
   return { ok: false, code: 'DOT_BUSY' };
+}
+
+// A want_file ask that ended without its file leaves Dot possibly still working on it: its late message must not land
+// inside the NEXT ask's reply. pending-file.json keeps the Dot message ids known when that ask ended (ids are stable across
+// reloads, probe 5 Dec 00:1x 32/32). The next ask goes on once a Dot id outside that set is on the page (the late message is
+// then history, in the baseline), waits up to idle_wait_s for one, else refuses DOT_BUSY with nothing typed.
+const pendingFile = (cfg) => path.join(G.stateDir(cfg), 'pending-file.json');
+function readPending(cfg) { try { const p = JSON.parse(fs.readFileSync(pendingFile(cfg), 'utf8')); return Array.isArray(p.known) && Date.now() - p.ended < (cfg.pending_file_s ?? 600) * 1000 ? p : null; } catch { return null; } }
+function setPending(cfg, id, known) { try { if (known) fs.writeFileSync(pendingFile(cfg), JSON.stringify({ id, ended: Date.now(), known }), { mode: 0o600 }); else fs.rmSync(pendingFile(cfg), { force: true }); } catch {} }
+async function waitLateMessage(page, known, waitMs) {
+  const k = new Set(known), t0 = Date.now();
+  do { if ((await messages(page)).some((m) => m.dot && !k.has(m.id))) return true; await sleep(1000); } while (Date.now() - t0 < waitMs);
+  return false;
 }
 
 // T5030 live 4 Dec 22:4x: the Dot thread renders its history ~1 s AFTER the composer is ready (verify OK at 5.1 s with 0
@@ -229,7 +247,7 @@ async function clickSend(page) {
 // done when unchanged for quiet_s and nothing streams. INTERLEAVED (nothing returned, a Dot answer to him would read as ours):
 // any 2nd new non-Dot article, even one that also matches, or one that is not ours. A lone new self bubble that does not
 // match yet gets 3 s to finish rendering before it counts. Ours never shows → NOT_SENT. seen = len + sha8 per new article.
-async function waitReply(page, baseIds, cfg, text) {
+async function waitReply(page, baseIds, cfg, text, wantFile = false) {
   const until = Date.now() + (cfg.reply_timeout_s || 300) * 1000, quiet = (cfg.reply_quiet_s || 20) * 1000, want = typedSig(text);
   let sent = false, sig = '', since = Date.now(), dots = [], miss = 0;
   const seenOf = (users) => users.map((m) => ({ len: m.len, sha8: m.sha8, match: m.match }));
@@ -248,7 +266,9 @@ async function waitReply(page, baseIds, cfg, text) {
     const typing = await dotBusy(page);
     const s = dots.map((m) => `${m.id}:${m.len}:${m.busy}`).join('|') + (typing ? '|typing' : '');
     if (s !== sig) { sig = s; since = Date.now(); }
-    else if (dots.length && !typing && !dots.some((m) => m.busy) && Date.now() - since >= quiet) return { ok: true, sent, ids: dots.map((m) => m.id) };
+    // want_file (live 5 Dec 00:02: the image came 78 s after Dot's "I'll check it" with NO busy sign on the page): not done
+    // until a Dot message after ours carries an image; else TIMEOUT with what came so far
+    else if (dots.length && !typing && !dots.some((m) => m.busy) && (!wantFile || dots.some((m) => m.imgs > 0)) && Date.now() - since >= quiet) return { ok: true, sent, ids: dots.map((m) => m.id) };
     await sleep(1000);
   }
   return sent ? { ok: false, code: 'TIMEOUT', sent, ids: dots.map((m) => m.id) } : { ok: false, code: 'NOT_SENT', sent, ids: [] };
@@ -289,7 +309,7 @@ async function runAsk(req, cfg, deps = {}) {
   };
   // security 9c2b0817 fix 2: every caller (bridge, CLI ask, tests) passes the same request gate: allowlisted user, id, text
   // and files caps. The bridge also checks from == the broker-verified topic user before it gets here.
-  const rv = G.validateRequest(req.from, { id, from: req.from, text: req.text, files: req.files }, cfg);
+  const rv = G.validateRequest(req.from, { id, from: req.from, text: req.text, files: req.files, want_file: req.want_file }, cfg);
   if (!rv.ok) return out(rv.code, { exit: EXIT.REFUSED });
   // §1 files, then the scan of text + files — all before the lock, the browser, or the ledger's "sent" count
   const files = [];
@@ -326,15 +346,23 @@ async function runAsk(req, cfg, deps = {}) {
     if (!st.ok) return out('HISTORY_UNSETTLED', { exit: EXIT.WRONG_PAGE, files: fileMeta, nonget: nonGet });   // nothing typed
     const idle = await waitDotIdle(page, deps.idle || { waitMs: (cfg.idle_wait_s ?? 60) * 1000 });
     if (!idle.ok) return out(idle.code, { exit: EXIT.BUSY, files: fileMeta, nonget: nonGet });   // nothing typed
+    const pend = readPending(cfg);
+    if (pend) {
+      if (!(await waitLateMessage(page, pend.known, (cfg.idle_wait_s ?? 60) * 1000))) return out('DOT_BUSY', { exit: EXIT.BUSY, pending: pend.id, files: fileMeta, nonget: nonGet });   // nothing typed
+      setPending(cfg, pend.id, null);
+      const st2 = await settleMessages(page, deps.settle);
+      if (!st2.ok) return out('HISTORY_UNSETTLED', { exit: EXIT.WRONG_PAGE, files: fileMeta, nonget: nonGet });
+    }
     const before = await riskyButtons(page);
     const baseIds = new Set((await messages(page)).map((m) => m.id));
     G.ledgerAppend(cfg, { ...base, code: 'SENDING', sent: true, files: fileMeta });   // counts toward the hourly cap from here
-    const fill = await clearAndFill(page, req.text);
+    const fill = await clearAndFill(page, typedText(req.text));
     if (!fill.ok) return out(fill.code, { exit: EXIT.ERROR, nonget: nonGet });
     if (files.length) { const a = await attach(page, files.map((f) => f.real)); if (!a.ok) return out(a.code, { exit: EXIT.ERROR, nonget: nonGet }); }
     const s = await clickSend(page);
     if (!s.ok) return out(s.code, { exit: EXIT.ERROR, nonget: nonGet });
-    const wr = await waitReply(page, baseIds, cfg, req.text);
+    const wr = await waitReply(page, baseIds, cfg, typedText(req.text), req.want_file === true);
+    if (req.want_file === true) setPending(cfg, id, !wr.ok && wr.sent ? (await messages(page)).filter((m) => m.dot).map((m) => m.id) : null);
     const after = await riskyButtons(page);
     const dir = G.stateDir(cfg, 'inbox', id);
     const rep = wr.ids.length && (wr.ok || wr.code === 'TIMEOUT') ? await readReply(page, wr.ids, (cfg.max_file_mb || 20) * 1024 * 1024) : { text: '', imgs: [], links: 0 };
@@ -408,7 +436,7 @@ async function bridge(cfg) {
     }
     log(`ask ${msg.id} from ${user} · ${msg.files?.length || 0} file(s)`);
     let r;
-    try { r = await runAsk({ id: msg.id, from: user, text: msg.text, files: msg.files || [] }, cfg); }
+    try { r = await runAsk({ id: msg.id, from: user, text: msg.text, files: msg.files || [], want_file: msg.want_file === true }, cfg); }
     catch (e) { r = { exit: EXIT.ERROR, result: { id: msg.id, code: 'ERROR', err: String(e.message).slice(0, 120) } }; G.ledgerAppend(cfg, { id: msg.id, from: user, code: 'ERROR' }); }
     const { id, code, reply_file, reply_len, printable, inbound_hits, files_in, files_dropped, risky_new, sent } = r.result;
     await mqttPub(cfg, cfg.bridge_user, replyTo(id), { id, code, exit: r.exit, sent, reply_file, reply_len, printable, inbound_hits, files_in, files_dropped, risky_new });
@@ -422,7 +450,7 @@ async function bridge(cfg) {
 }
 
 // Client (dot.sh): publish as $DOT_USER, wait for the reply on our own topic, print the reply AS DATA.
-async function client(cfg, text, files) {
+async function client(cfg, text, files, wantFile = false) {
   const user = process.env.DOT_USER;
   if (!user) { console.error('DOT_USER not set · fix: DOT_USER=dot-<your oracle> dot.sh "<ask>"'); return EXIT.REFUSED; }
   const id = `${Date.now().toString(36)}-${crypto.randomBytes(4).toString('hex')}`;
@@ -432,7 +460,7 @@ async function client(cfg, text, files) {
     sub.on('close', () => res(null));
   });
   await sleep(500);   // subscribed before the ask goes out
-  const pub = await mqttPub(cfg, user, `oracle/dot/request/${user}`, { id, from: user, text, files: files.map((f) => path.resolve(f)) });
+  const pub = await mqttPub(cfg, user, `oracle/dot/request/${user}`, { id, from: user, text, files: files.map((f) => path.resolve(f)), ...(wantFile ? { want_file: true } : {}) });
   if (!pub.ok) { console.error(`publish failed: ${pub.err} · fix: check the ${user} MQTT login + ACL (T5030)`); return EXIT.ERROR; }
   console.error(`[dot] asked ${id} · waiting up to ${waitS}s`);
   const r = await got;
@@ -458,6 +486,7 @@ function parse(argv) {
     const a = argv[i];
     if (a === '--') { o.rest.push(...argv.slice(i + 1)); break; }
     if (a === '--file') o.files.push(argv[++i]);
+    else if (a === '--want-file') o.wantFile = true;
     else if (a === '--from') o.from = argv[++i];
     else if (a === '--id') o.id = argv[++i];
     else o.rest.push(a);
@@ -470,10 +499,10 @@ async function main() {
   const cfg = G.loadConfig();
   const o = parse(argv);
   if (cmd === 'bridge') return bridge(cfg);
-  if (cmd === 'client') { process.exitCode = await client(cfg, o.rest.join(' '), o.files); return; }
+  if (cmd === 'client') { process.exitCode = await client(cfg, o.rest.join(' '), o.files, !!o.wantFile); return; }
   if (cmd === 'ask') {
     if (!o.from || !o.rest.length) { console.error('usage: dot.js ask --from <user> [--file f]... -- <text>'); process.exitCode = EXIT.ERROR; return; }
-    const r = await runAsk({ id: o.id, from: o.from, text: o.rest.join(' '), files: o.files }, cfg);
+    const r = await runAsk({ id: o.id, from: o.from, text: o.rest.join(' '), files: o.files, want_file: !!o.wantFile }, cfg);
     const { reply_file, ...meta } = r.result;
     console.log(JSON.stringify({ ...meta, reply_file }, null, 1));
     process.exitCode = r.exit; return;
@@ -496,4 +525,4 @@ async function main() {
 }
 
 if (require.main === module) main().catch((e) => { console.error(`dot.js: ${e.message} · fix: see the line above; nothing was sent unless the result says sent`); process.exitCode = EXIT.ERROR; });
-module.exports = { dotBusy, waitDotIdle, sig, typedSig, sigMatch, SIG_MIN, settleMessages, verifyPage, riskyButtons, newRisky, messages, clearAndFill, clickSend, waitReply, readReply, runAsk, canonUrl, RISKY, SEL };
+module.exports = { ASK_PREAMBLE, typedText, dotBusy, waitDotIdle, sig, typedSig, sigMatch, SIG_MIN, settleMessages, verifyPage, riskyButtons, newRisky, messages, clearAndFill, clickSend, waitReply, readReply, runAsk, canonUrl, RISKY, SEL };
