@@ -16,17 +16,35 @@ const PAGE = (avatar) => `<!doctype html><html><body>
   window.__clicks = []; window.__inputs = 0; let n = 0;
   const box = document.querySelector('[role=textbox]'); box.addEventListener('input', () => window.__inputs++);
   box.addEventListener('beforeinput', () => window.__inputs++);
-  const add = (dot, html) => { const a = document.createElement('article'); a.setAttribute('data-message-id', 'm' + (++n));
-    a.setAttribute('data-dot-message', dot ? 'true' : 'false'); a.innerHTML = html; document.getElementById('log').appendChild(a); return a; };
+  // live probe 4 Dec 23:07: a user bubble = article.message-row.self with NO data-dot-message; a Dot bubble = data-dot-message="true"
+  const add = (dot, html, cls) => { const a = document.createElement('article'); a.setAttribute('data-message-id', 'm' + (++n));
+    if (dot) a.setAttribute('data-dot-message', 'true'); else a.className = cls || 'message-row self';
+    a.innerHTML = html; document.getElementById('log').appendChild(a); return a; };
+  // T5030 live 4 Dec 23:01: the real thread renders OUR markdown (table, **bold**, numbered lists whose numbers are CSS, not text)
+  const esc = (t) => t.replace(/&/g, '&amp;').replace(/</g, '&lt;');
+  const inline = (t) => esc(t).replace(/\\*\\*([^*]+)\\*\\*/g, '<strong>$1</strong>').replace(/\\[([^\\]]*)\\]\\([^)]*\\)/g, '<a href="#">$1</a>');
+  const md = (src) => { let h = '', list = null, tbl = false;
+    const close = () => { if (list) h += '</' + list + '>'; if (tbl) h += '</table>'; list = null; tbl = false; };
+    for (const l of src.split('\\n')) {
+      let m;
+      if ((m = l.match(/^\\s*\\d+[.)]\\s+(.*)/))) { if (list !== 'ol') { close(); h += '<ol>'; list = 'ol'; } h += '<li>' + inline(m[1]) + '</li>'; }
+      else if ((m = l.match(/^\\s*[-*]\\s+(.*)/))) { if (list !== 'ul') { close(); h += '<ul>'; list = 'ul'; } h += '<li>' + inline(m[1]) + '</li>'; }
+      else if (/^\\s*\\|/.test(l)) { if (!tbl) { close(); h += '<table>'; tbl = true; } if (!/^[\\s|:-]+$/.test(l)) h += '<tr>' + l.trim().replace(/^\\||\\|$/g, '').split('|').map((c) => '<td>' + inline(c.trim()) + '</td>').join('') + '</tr>'; }
+      else { close(); if ((m = l.match(/^#+\\s+(.*)/))) h += '<h3>' + inline(m[1]) + '</h3>'; else if (l.trim()) h += '<p>' + inline(l) + '</p>'; }
+    }
+    close(); return h; };
   add(true, 'Hi! I am your dot.');
   // T5030 live 4 Dec: the real Dot thread renders its history ~1 s AFTER the composer is ready
   fetch('/scenario').then((r) => r.json()).then((sc) => { if (sc.lateHistory) setTimeout(() => { for (let i = 0; i < sc.lateHistory; i++) add(true, 'old history bubble ' + i); }, sc.lateMs || 1500); });
   document.querySelector('[aria-label=Send]').onclick = async () => {
     window.__clicks.push('Send');
-    const typed = box.innerText.replace(/</g, '&lt;'); box.innerHTML = '';
+    const raw = box.innerText; box.innerHTML = '';
     const sc = await (await fetch('/scenario')).json();
+    const typed = sc.renderMd ? md(raw) : esc(raw);
     if (sc.userBefore) add(false, sc.userBefore);              // แบงค์ typed just before our message landed
     if (!sc.noEcho) add(false, typed);                         // noEcho: our message never shows
+    if (sc.echoTwice) add(false, typed);                       // a 2nd bubble that also matches ours
+    if (sc.otherKind) add(false, sc.otherKind, 'message-row system');   // a new article that is neither ours nor Dot
     for (const [k, r] of sc.replies.entries()) {
       await new Promise((z) => setTimeout(z, 300)); add(true, r);
       if (k === 0 && sc.otherUser) { await new Promise((z) => setTimeout(z, 300)); add(false, sc.otherUser); }   // he types mid-wait

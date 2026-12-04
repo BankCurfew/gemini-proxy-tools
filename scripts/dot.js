@@ -80,18 +80,53 @@ function newRisky(before, after) {
   return out;
 }
 
-// match = this user article's normalised text equals `want` (what we typed), computed IN the page: no message text leaves it.
-async function messages(page, want = null) {
-  return page.evaluate((sel, w) => {
-    const norm = (t) => String(t || '').replace(/\s+/g, ' ').trim();
-    const nw = w === null ? null : norm(w);
-    return [...document.querySelectorAll(sel)].map((a) => {
-      const dot = a.getAttribute('data-dot-message') === 'true';
-      return { id: a.getAttribute('data-message-id'), dot, len: (a.innerText || '').length,
-        busy: !!a.querySelector('[aria-busy="true"], .result-streaming, [data-streaming="true"]'),
-        match: !dot && nw !== null && norm(a.innerText) === nw };
-    });
-  }, SEL.msg, want);
+// T5030 own-bubble match (security 52046acb). The thread renders OUR markdown (table, **bold**, numbered lists whose numbers
+// are CSS), so the bubble's innerText ≠ the typed text (live 4 Dec 23:01: 3 of 4 asks false INTERLEAVED). Compare signatures
+// instead: Unicode letters + digits, case-folded, everything else dropped. Live probe 23:12 (tools/t5030/dot-sig-probe.mjs):
+// innerText signature == typed signature, edit distance 0, on all three failed asks. These 3 functions are self-contained:
+// their source is also run IN the page (messages), so no message text leaves it.
+function sig(t) { return (String(t == null ? '' : t).normalize('NFC').toLowerCase().match(/[\p{L}\p{N}]/gu) || []).join(''); }
+// typed text → signature of what the page will SHOW: list numbers (CSS in an <ol>) and link targets are not rendered
+function typedSig(t) { return sig(String(t == null ? '' : t).replace(/^\s*\d+[.)]\s/gm, '').replace(/!?\[([^\]]*)\]\([^)]*\)/g, '$1')); }
+// tight: equal, or edit distance ≤ max(2, 1 % of the typed signature). No prefix / substring / subsequence rule.
+function sigMatch(a, b) {
+  const tol = Math.max(2, Math.floor(b.length / 100));
+  if (!a || !b) return false;
+  if (a === b) return true;
+  if (Math.abs(a.length - b.length) > tol) return false;
+  let prev = new Array(b.length + 1);   // banded Levenshtein: cells further than tol from the diagonal can only exceed tol
+  for (let j = 0; j <= b.length; j++) prev[j] = j <= tol ? j : Infinity;
+  for (let i = 1; i <= a.length; i++) {
+    const cur = new Array(b.length + 1).fill(Infinity); if (i <= tol) cur[0] = i;
+    let best = cur[0];
+    for (let j = Math.max(1, i - tol); j <= Math.min(b.length, i + tol); j++) {
+      cur[j] = Math.min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
+      if (cur[j] < best) best = cur[j];
+    }
+    if (best > tol) return false;
+    prev = cur;
+  }
+  return prev[b.length] <= tol;
+}
+const SIG_MIN = 12;
+
+// self = a user bubble of this account (class message-row self, no data-dot-message; probe 4 Dec 23:07). match = self AND its
+// innerText signature sigMatch()es wantSig, computed IN the page. sha8 = first 8 hex of sha256(signature) for the ledger.
+async function messages(page, wantSig = null) {
+  const fn = `async (sel, w) => {
+    const sig = ${sig.toString()}; const sigMatch = ${sigMatch.toString()};
+    const h8 = async (t) => { try { return [...new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(t)))].slice(0, 4).map((b) => b.toString(16).padStart(2, '0')).join(''); } catch (e) { return 'nosubtle'; } };
+    const out = [];
+    for (const a of document.querySelectorAll(sel)) {
+      const dot = a.getAttribute('data-dot-message') === 'true', self = !dot && a.classList.contains('self');
+      const m = { id: a.getAttribute('data-message-id'), dot, self, len: (a.innerText || '').length,
+        busy: !!a.querySelector('[aria-busy="true"], .result-streaming, [data-streaming="true"]'), match: false };
+      if (!dot && w !== null) { const s = sig(a.innerText); m.match = self && sigMatch(s, w); m.sha8 = await h8(s); }
+      out.push(m);
+    }
+    return out;
+  }`;
+  return page.evaluate(`(${fn})(${JSON.stringify(SEL.msg)}, ${JSON.stringify(wantSig)})`);
 }
 
 // T5030 live 4 Dec 22:4x: the Dot thread renders its history ~1 s AFTER the composer is ready (verify OK at 5.1 s with 0
@@ -171,18 +206,24 @@ async function clickSend(page) {
   return { ok: false, code: 'SEND_DISABLED' };
 }
 
-// After Send (security e827a373): OUR message = the new user article whose text equals what we typed (not "the first new
-// user article": แบงค์ may type in the same thread on his phone). The reply = new Dot articles AFTER ours, done when
-// unchanged for quiet_s and nothing streams. Any OTHER new user article (before or after ours) → INTERLEAVED: nothing is
-// returned, because a Dot answer to him would read as ours. Ours never shows → NOT_SENT, nothing returned.
+// After Send (security e827a373 + 52046acb): OUR message = the ONE new `self` article whose signature matches what we typed
+// (not "the first new user article": แบงค์ may type in the same thread on his phone). The reply = new Dot articles AFTER ours,
+// done when unchanged for quiet_s and nothing streams. INTERLEAVED (nothing returned, a Dot answer to him would read as ours):
+// any 2nd new non-Dot article, even one that also matches, or one that is not ours. A lone new self bubble that does not
+// match yet gets 3 s to finish rendering before it counts. Ours never shows → NOT_SENT. seen = len + sha8 per new article.
 async function waitReply(page, baseIds, cfg, text) {
-  const until = Date.now() + (cfg.reply_timeout_s || 300) * 1000, quiet = (cfg.reply_quiet_s || 20) * 1000;
-  let sent = false, sig = '', since = Date.now(), dots = [];
+  const until = Date.now() + (cfg.reply_timeout_s || 300) * 1000, quiet = (cfg.reply_quiet_s || 20) * 1000, want = typedSig(text);
+  let sent = false, sig = '', since = Date.now(), dots = [], miss = 0;
+  const seenOf = (users) => users.map((m) => ({ len: m.len, sha8: m.sha8, match: m.match }));
   while (Date.now() < until) {
-    const all = await messages(page, text);   // DOM order
+    const all = await messages(page, want);   // DOM order
     const users = all.map((m, i) => ({ ...m, i })).filter((m) => !m.dot && !baseIds.has(m.id));
-    const mine = users.find((m) => m.match);
-    if (users.some((m) => !m.match)) return { ok: false, code: 'INTERLEAVED', sent: !!mine, ids: [] };
+    const lone = users.length === 1 && users[0].self && !users[0].match;
+    if (lone && !miss) miss = Date.now();
+    if (users.length > 1 || (users.length === 1 && !users[0].match && !(lone && Date.now() - miss < 3000))) {
+      return { ok: false, code: 'INTERLEAVED', sent: users.some((m) => m.match), ids: [], seen: seenOf(users) };
+    }
+    const mine = users.length === 1 && users[0].match ? users[0] : null;
     if (!mine) { await sleep(1000); continue; }
     sent = true;
     dots = all.slice(mine.i + 1).filter((m) => m.dot && !baseIds.has(m.id));
@@ -241,6 +282,8 @@ async function runAsk(req, cfg, deps = {}) {
   const fileMeta = files.map((f) => ({ name: path.basename(f.real), sha8: f.sha256.slice(0, 8), size: f.size }));
   const sc = G.scan({ text: req.text, files }, cfg);
   if (!sc.ok) return out(sc.code, { exit: EXIT.REFUSED, hits: sc.hits, files: fileMeta });
+  // security 52046acb: a signature this short could match a message that is not ours → refuse before typing
+  if (typedSig(req.text).length < SIG_MIN) return out('SIG_TOO_SHORT', { exit: EXIT.REFUSED });
   const cap = G.capCheck(cfg);
   if (!cap.ok) return out('CAP', { exit: EXIT.REFUSED, n: cap.n, cap: cap.cap });
   const lock = G.takeLock(cfg, req.from);
@@ -290,10 +333,11 @@ async function runAsk(req, cfg, deps = {}) {
       reply_file: replyFile, printable: isc.ok, inbound_scan: isc.ok ? 'OK' : isc.code, inbound_hits: isc.hits || 0,
       files_in: got.map((g) => ({ path: g.path, kind: g.kind, size: g.size, sha256: g.sha256 })), files_dropped: dropped,
       links_in_reply: rep.links, risky_new: newRisky(before, after), files: fileMeta, nonget: nonGet,
+      ...(wr.seen ? { seen: wr.seen } : {}),
     };
     fs.writeFileSync(path.join(dir, 'result.json'), JSON.stringify(result, null, 1), { mode: 0o600 });
     // ledger: codes, sha and counts only — never the text, the reply or a path's content
-    G.ledgerAppend(cfg, { ...base, code: result.code, reply_len: result.reply_len, inbound_hits: result.inbound_hits, files_in: got.map((g) => g.sha256.slice(0, 8)), risky_new: result.risky_new, nonget: nonGet.length });
+    G.ledgerAppend(cfg, { ...base, code: result.code, reply_len: result.reply_len, inbound_hits: result.inbound_hits, files_in: got.map((g) => g.sha256.slice(0, 8)), risky_new: result.risky_new, nonget: nonGet.length, ...(wr.seen ? { seen: wr.seen } : {}) });
     return { exit: wr.ok ? EXIT.OK : wr.code === 'TIMEOUT' ? EXIT.TIMEOUT : EXIT.ERROR, result };
   } finally {
     if (nonGet.length) try { fs.appendFileSync(path.join(G.stateDir(cfg), 'nonget.log'), `${new Date().toISOString()} ${id} ${nonGet.join(' | ')}\n`, { mode: 0o600 }); } catch {}
@@ -431,4 +475,4 @@ async function main() {
 }
 
 if (require.main === module) main().catch((e) => { console.error(`dot.js: ${e.message} · fix: see the line above; nothing was sent unless the result says sent`); process.exitCode = EXIT.ERROR; });
-module.exports = { settleMessages, verifyPage, riskyButtons, newRisky, messages, clearAndFill, clickSend, waitReply, readReply, runAsk, canonUrl, RISKY, SEL };
+module.exports = { sig, typedSig, sigMatch, SIG_MIN, settleMessages, verifyPage, riskyButtons, newRisky, messages, clearAndFill, clickSend, waitReply, readReply, runAsk, canonUrl, RISKY, SEL };
