@@ -103,8 +103,10 @@ function sig(t) { return (String(t == null ? '' : t).normalize('NFC').toLowerCas
 // typed text → signature of what the page will SHOW: list numbers (CSS in an <ol>) and link targets are not rendered
 function typedSig(t) { return sig(String(t == null ? '' : t).replace(/^\s*\d+[.)]\s/gm, '').replace(/!?\[([^\]]*)\]\([^)]*\)/g, '$1')); }
 // tight: equal, or edit distance ≤ max(2, 1 % of the typed signature). No prefix / substring / subsequence rule.
+// T5093 (security L1 on #89): a typed sig under 12 (= SIG_MIN; a literal, this source also runs in the page) = exact only.
+// runAsk refuses such asks, but with files the names are stripped first, so "ok ref-4.png" left "ok" ≈ any 2-letter bubble.
 function sigMatch(a, b) {
-  const tol = Math.max(2, Math.floor(b.length / 100));
+  const tol = b.length < 12 ? 0 : Math.max(2, Math.floor(b.length / 100));
   if (!a || !b) return false;
   if (a === b) return true;
   if (Math.abs(a.length - b.length) > tol) return false;

@@ -269,6 +269,11 @@ test('T5030 unit: sig / typedSig / sigMatch', () => {
   assert.ok(D.sigMatch('questionaboutframes', 'questionaboutflames'), '1 edit is within the ≤ 2 tolerance');
   assert.ok(!D.sigMatch('questionaboutbanner', 'questionaboutframes'), '> 2 edits must not match');
   assert.ok(!D.sigMatch('', ''), 'empty never matches');
+  // T5093 (security L1 on #89): a typed sig under SIG_MIN (an ask that is our file name + a few letters, names stripped) = exact only
+  assert.ok(!D.sigMatch('hi', 'ok'), '"ok ref-4.png" stripped vs another bubble "hi" must not match');
+  assert.ok(!D.sigMatch('yes', 'see'), 'short stripped sig: 2 edits must not match');
+  assert.ok(D.sigMatch('ok', 'ok'), 'short stripped sig: exact still matches');
+  assert.ok(D.sigMatch('questionaboutframex', 'questionaboutframes'), 'at ≥ SIG_MIN chars the ≤ 2 tolerance stays');
 });
 
 // ---------- T5030 Dot busy (live 4 Dec 23:46: the image came ~1.5 min after "I'll send it", in a NEW message) ----------
@@ -377,6 +382,13 @@ test('T5030 upload: the ask text names its own file → still ours, OK (red befo
 
 test('T5030 upload control: a self bubble with the same words but ANOTHER file name, before ours → still INTERLEAVED (only our names are stripped)', { skip }, async () => {
   setScenario({ replies: ['kept'], userBefore: 'keep this as reference 4 for the library: ref-5-other-cake-45.png' });
+  const r = await ask('keep this as reference 4 for the library: ref-4-news-cake-45.png', { files: [upFile('ref-4-news-cake-45.png', PNG)] });
+  assert.strictEqual(r.result.code, 'INTERLEAVED', JSON.stringify(r.result));
+  assert.strictEqual(fs.readFileSync(r.result.reply_file, 'utf8'), '');
+});
+
+test('T5030 upload control (bob): another user bubble naming OUR file during the wait → still INTERLEAVED, nothing returned', { skip }, async () => {
+  setScenario({ replies: ['kept'], otherUser: 'did you send ref-4-news-cake-45.png already?' });
   const r = await ask('keep this as reference 4 for the library: ref-4-news-cake-45.png', { files: [upFile('ref-4-news-cake-45.png', PNG)] });
   assert.strictEqual(r.result.code, 'INTERLEAVED', JSON.stringify(r.result));
   assert.strictEqual(fs.readFileSync(r.result.reply_file, 'utf8'), '');
