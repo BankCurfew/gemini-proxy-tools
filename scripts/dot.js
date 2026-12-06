@@ -142,8 +142,10 @@ async function messages(page, wantSig = null, nameSigs = []) {
       const files = a.querySelectorAll(${JSON.stringify(FILE_CHIP)}).length;   // T5030: Dot's non-image files (chips)
       const m = { id: a.getAttribute('data-message-id'), dot, self, imgs, files, len: (a.innerText || '').length,
         busy: !!a.querySelector('[aria-busy="true"], .result-streaming, [data-streaming="true"]'), match: false };
-      if (!dot && w !== null) { let s = sig(a.innerText); const full = s; for (const n of names) if (n) s = s.split(n).join('');
-        m.match = self && sigMatch(s, w); m.sha8 = await h8(full); }
+      // names come off BOTH sides: a chip label in the bubble, and the ask text naming its own file (live 6 Dec 11:33,
+      // "… ref-4-news-cake-45.png" stripped from the bubble only = 17 chars short = false INTERLEAVED)
+      if (!dot && w !== null) { let s = sig(a.innerText), ww = w; const full = s; for (const n of names) if (n) { s = s.split(n).join(''); ww = ww.split(n).join(''); }
+        m.match = self && sigMatch(s, ww); m.sha8 = await h8(full); }
       out.push(m);
     }
     return out;

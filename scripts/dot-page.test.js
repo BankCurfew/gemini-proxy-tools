@@ -366,6 +366,22 @@ test('T5030 upload: 3 files incl. .md → all three uploaded and sent once; the 
   assert.deepStrictEqual(lastSend(), ['logo-b.png', 'logo-c.png', 'brief-notes.md']);
 });
 
+// live 6 Dec 11:33 + 11:39 (designer ask-lib-ref-4): the ask TEXT named its own attachment ("… ref-4-news-cake-45.png").
+// messages() stripped the file-name signature from the bubble only, so bubble sig = typed sig − 17 chars → false INTERLEAVED.
+test('T5030 upload: the ask text names its own file → still ours, OK (red before: INTERLEAVED, name stripped one side only)', { skip }, async () => {
+  setScenario({ replies: ['kept the reference'] });
+  const r = await ask('keep this as reference 4 for the library: ref-4-news-cake-45.png', { files: [upFile('ref-4-news-cake-45.png', PNG)] });
+  assert.strictEqual(r.result.code, 'OK', JSON.stringify(r.result));
+  assert.deepStrictEqual(lastSend(), ['ref-4-news-cake-45.png']);
+});
+
+test('T5030 upload control: a self bubble with the same words but ANOTHER file name, before ours → still INTERLEAVED (only our names are stripped)', { skip }, async () => {
+  setScenario({ replies: ['kept'], userBefore: 'keep this as reference 4 for the library: ref-5-other-cake-45.png' });
+  const r = await ask('keep this as reference 4 for the library: ref-4-news-cake-45.png', { files: [upFile('ref-4-news-cake-45.png', PNG)] });
+  assert.strictEqual(r.result.code, 'INTERLEAVED', JSON.stringify(r.result));
+  assert.strictEqual(fs.readFileSync(r.result.reply_file, 'utf8'), '');
+});
+
 test('T5030 upload rejected (no tile) → ATTACH_STALL, nothing sent, and the SAME tab\'s next ask carries only its own file', { skip }, async () => {
   const page = await browser.newPage();
   try {
