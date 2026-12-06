@@ -238,6 +238,14 @@
       "note": "ONE chat for the T4690 car-character avatar; HQ only, no project, no other brand, no real brand marks",
       "chat_id": "6b095328-9c6c-83ec-8165-965dae031701",
       "created": "2026-11-27T09:53:48.418Z"
+    },
+    "financialcrew": {
+      "base_brand": "financialcrew",
+      "title": "FINANCIAL CREW · 2026-12",
+      "set_by": "designer T5084 (bob 6/12, dev forbid list #88 6ede62d1)",
+      "note": "ONE chat for Milk / Financial Crew images (Lamborghini's jobs); CI = Ferrari-Oracle ci-sheet.md (burgundy #4B0D0E / #390605, champagne #FCE7BA, gold #F4DBA9, copper #EBBE8B, cream #FAECE2); no project; never iAgencyAIA / WealthBanks / AIA red / วิง here; no real faces",
+      "chat_id": "6b14d528-f620-83ec-b154-50756ca1626d",
+      "created": "2026-12-06T03:23:28.990Z"
     }
   },
   "archived": {
