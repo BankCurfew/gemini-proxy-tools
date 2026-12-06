@@ -105,6 +105,9 @@ const BRAND_FORBID = {
   // T4225 (bob lift 18:39, designer's config note "never iAgencyAIA/WB here"): ACEP-only project chat — no iAgency, no AIA red,
   // no WealthBanks, no other own brand. Keyed by the slug itself (no base_brand in config); a 2nd ACEP chat → base_brand "acep-style"
   'acep-style': ['iagency', 'i-agency', '@iagencyaia', 'd31145', 'c8102e', 'wealthbanks', 'wealthbanks.net', 'wealth-bank', 'prestige white', 'wewealth', 'dreambank'],
+  // T5084 (designer ask, Mon 09:30 UAT): Financial Crew (Milk, Lamborghini's images) — no iAgency, no AIA red, no
+  // WealthBanks, no WeWealth, no DreamBank, no วิง. Config entry brands.financialcrew (base_brand financialcrew) = designer.
+  financialcrew: ['iagency', 'i-agency', '@iagencyaia', 'd31145', 'c8102e', 'wealthbanks', 'wealthbanks.net', 'wealth-bank', 'prestige white', 'wewealth', 'dreambank', 'น้องวิง'],
 };
 // Canonical brand name each slug must self-declare in a composed prompt.
 const BRAND_SELF_NAME = {
@@ -2110,4 +2113,4 @@ if (require.main === module) main()
     if (e instanceof TabBusyError) { console.error('⏳', e.message); await cleanupCreatedPages(); process.exit(EXIT_TAB_BUSY); }
     console.error('ERROR:', e.message); process.exit(1);
   });   // T2790: requirable by test/t2790-stalled-send.test.js
-module.exports = { sendAndConfirm, promptCmd, installComposerFinder, liveRenders, attachFiles, heartbeat, serverLanded, sessionGateVerdict, brandEntryAfterNewChat, newChatStartUrl, browserPath, qaGate, resizeToIG, listImagesSettled };   // T4307: listImagesSettled for test/t4307-wait-for-images   // T3014: attachFiles for test/t3014-attach-wait
+module.exports = { assertBrandMatch, sendAndConfirm, promptCmd, installComposerFinder, liveRenders, attachFiles, heartbeat, serverLanded, sessionGateVerdict, brandEntryAfterNewChat, newChatStartUrl, browserPath, qaGate, resizeToIG, listImagesSettled };   // T4307: listImagesSettled for test/t4307-wait-for-images   // T3014: attachFiles for test/t3014-attach-wait
