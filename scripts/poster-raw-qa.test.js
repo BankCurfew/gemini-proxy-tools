@@ -42,8 +42,26 @@ test('raw still fails a too-small file (size check stays)', () => {
   assert.strictEqual(qa(f, { dims: false }).pass, false);
 });
 
-test('gen flow: the one qaGate call turns the dimension check off for raw only', () => {
+// bob B (20:28): size-only only for gen raw on --brand financialcrew; raw on another brand keeps the 1080x1920 check
+const dimsFor = (type, brand) => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 't5169-home-'));
+  fs.mkdirSync(path.join(home, '.oracle'));
+  const r = spawnSync(process.execPath, ['-e', `const p = require(${JSON.stringify(path.join(__dirname, 'poster.js'))});
+    process.stdout.write(JSON.stringify(p.qaChecksDims(${JSON.stringify(type)}, ${JSON.stringify(brand)})))`],
+    { env: { ...process.env, HOME: home }, encoding: 'utf8', timeout: 20000 });
+  return JSON.parse(r.stdout.trim().split('\n').pop());
+};
+test('qaChecksDims: off only for raw + financialcrew', () => {
+  assert.strictEqual(dimsFor('raw', 'financialcrew'), false);
+  assert.strictEqual(dimsFor('raw', 'FinancialCrew'), false);
+  assert.strictEqual(dimsFor('raw', 'atw'), true);         // raw on another brand: still 1080x1920-checked
+  assert.strictEqual(dimsFor('raw', null), true);          // raw with no --brand
+  assert.strictEqual(dimsFor('atw', 'financialcrew'), true);
+});
+
+test('gen flow: the one qaGate call takes its dims from qaChecksDims(type, BRAND_FLAG)', () => {
   const src = fs.readFileSync(path.join(__dirname, 'poster.js'), 'utf8');
-  const calls = src.match(/qaGate\(dest[^)]*\)/g) ?? [];
-  assert.deepStrictEqual(calls, ["qaGate(dest, { dims: type !== 'raw' })"]);
+  const calls = src.match(/qaGate\(dest[^)]*\)\s*\}?\)?/g) ?? [];
+  assert.deepStrictEqual(src.match(/qaGate\(dest, \{ dims: [^}]*\}\)/g), ['qaGate(dest, { dims: qaChecksDims(type, BRAND_FLAG) })']);
+  assert.strictEqual(calls.length, 1);
 });

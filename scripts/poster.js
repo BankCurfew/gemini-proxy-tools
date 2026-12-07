@@ -551,6 +551,10 @@ function resizeToIG(filePath) {
 
 // ── T8: QA gate — verify exact 1080x1920 + file size ──
 // T5169: dims false = raw source art (gen raw keeps its own size, never resized) → size check only
+// bob B (7 Dec 20:28): only Lamborghini's financialcrew raw source art; raw on any other brand keeps the full QA
+function qaChecksDims(type, brand) {
+  return !(type === 'raw' && baseBrand(brand) === 'financialcrew');
+}
 function qaGate(filePath, { dims = true } = {}) {
   if (!filePath || !fs.existsSync(filePath)) {
     return { pass: false, reason: 'file not found' };
@@ -1627,9 +1631,9 @@ async function generate(page, type, brief, taskId) {
         resizeToIG(dest);
       }
 
-      // T8: QA gate (checks exact 1080x1920 + size) · T5169: raw = size only (not resized above)
+      // T8: QA gate (checks exact 1080x1920 + size) · T5169 bob B: financialcrew raw = size only (not resized above)
       if (dest) {
-        const qa = qaGate(dest, { dims: type !== 'raw' });
+        const qa = qaGate(dest, { dims: qaChecksDims(type, BRAND_FLAG) });
         if (!qa.pass) {
           console.error(`QA FAIL: ${qa.reason}`);
           heartbeat(taskId || '#13', 90, `QA-fail: ${qa.reason}`);
@@ -2122,4 +2126,4 @@ if (require.main === module) main()
     if (e instanceof TabBusyError) { console.error('⏳', e.message); await cleanupCreatedPages(); process.exit(EXIT_TAB_BUSY); }
     console.error('ERROR:', e.message); process.exit(1);
   });   // T2790: requirable by test/t2790-stalled-send.test.js
-module.exports = { logToFeed, assertBrandMatch, sendAndConfirm, promptCmd, installComposerFinder, liveRenders, attachFiles, heartbeat, serverLanded, sessionGateVerdict, brandEntryAfterNewChat, newChatStartUrl, browserPath, qaGate, resizeToIG, listImagesSettled };   // T4307: listImagesSettled for test/t4307-wait-for-images   // T3014: attachFiles for test/t3014-attach-wait
+module.exports = { logToFeed, assertBrandMatch, sendAndConfirm, promptCmd, installComposerFinder, liveRenders, attachFiles, heartbeat, serverLanded, sessionGateVerdict, brandEntryAfterNewChat, newChatStartUrl, browserPath, qaGate, qaChecksDims, resizeToIG, listImagesSettled };   // T4307: listImagesSettled for test/t4307-wait-for-images   // T3014: attachFiles for test/t3014-attach-wait
