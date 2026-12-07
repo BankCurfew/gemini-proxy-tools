@@ -142,11 +142,14 @@ function assertBrandMatch(brand, prompt) {
   }
   return { ok: true };
 }
+// T5169 (admin): a run started for another oracle (lambo-poster.sh sets POSTER_HB_ORACLE) heartbeats under its name,
+// so a failed run leaves that oracle's stream open, not Designer's. Unset = the config oracle as before.
+function hbOracle() { return process.env.POSTER_HB_ORACLE || cfg.heartbeat_oracle || 'Designer-Oracle'; }
 const FEED_LOG = path.join(process.env.HOME || '/home/curfew', '.oracle/feed.log');
 
 function logToFeed(chatId, promptHash, action) {
   const ts = new Date().toISOString().replace('T', ' ').slice(0, 19);
-  const oracle = cfg.heartbeat_oracle || 'Designer-Oracle';
+  const oracle = hbOracle();
   const line = `${ts} | ${oracle} | poster.js | ${action} | chat=${chatId} prompt_hash=${promptHash}\n`;
   try { fs.appendFileSync(FEED_LOG, line); } catch {}
 }
@@ -317,7 +320,7 @@ function heartbeat(taskId, pct, status) {
       throw new Error(`heartbeat timestamp not GR#9 canonical: ${JSON.stringify(ts)}`);
     }
   }
-  const oracle = cfg.heartbeat_oracle;
+  const oracle = hbOracle();
   const hostname = require('os').hostname();
   const feedPath = path.join(process.env.HOME || '/home/curfew', '.oracle/feed.log');
   // T3282 (QA N3): the id is usually the CALLING oracle's own ticket. If that oracle already had it open before this
@@ -2113,4 +2116,4 @@ if (require.main === module) main()
     if (e instanceof TabBusyError) { console.error('⏳', e.message); await cleanupCreatedPages(); process.exit(EXIT_TAB_BUSY); }
     console.error('ERROR:', e.message); process.exit(1);
   });   // T2790: requirable by test/t2790-stalled-send.test.js
-module.exports = { assertBrandMatch, sendAndConfirm, promptCmd, installComposerFinder, liveRenders, attachFiles, heartbeat, serverLanded, sessionGateVerdict, brandEntryAfterNewChat, newChatStartUrl, browserPath, qaGate, resizeToIG, listImagesSettled };   // T4307: listImagesSettled for test/t4307-wait-for-images   // T3014: attachFiles for test/t3014-attach-wait
+module.exports = { logToFeed, assertBrandMatch, sendAndConfirm, promptCmd, installComposerFinder, liveRenders, attachFiles, heartbeat, serverLanded, sessionGateVerdict, brandEntryAfterNewChat, newChatStartUrl, browserPath, qaGate, resizeToIG, listImagesSettled };   // T4307: listImagesSettled for test/t4307-wait-for-images   // T3014: attachFiles for test/t3014-attach-wait
