@@ -550,7 +550,8 @@ function resizeToIG(filePath) {
 }
 
 // ── T8: QA gate — verify exact 1080x1920 + file size ──
-function qaGate(filePath) {
+// T5169: dims false = raw source art (gen raw keeps its own size, never resized) → size check only
+function qaGate(filePath, { dims = true } = {}) {
   if (!filePath || !fs.existsSync(filePath)) {
     return { pass: false, reason: 'file not found' };
   }
@@ -561,6 +562,11 @@ function qaGate(filePath) {
 
   if (sizeKB < minSize) {
     return { pass: false, reason: `file too small: ${sizeKB}KB (min ${minSize}KB)` };
+  }
+
+  if (!dims) {
+    console.log(`QA PASS: ${sizeKB}KB (raw: source size kept, no 1080x1920 check)`);
+    return { pass: true, sizeKB };
   }
 
   // Check dimensions via ImageMagick identify
@@ -1621,9 +1627,9 @@ async function generate(page, type, brief, taskId) {
         resizeToIG(dest);
       }
 
-      // T8: QA gate (checks exact 1080x1920 + size)
+      // T8: QA gate (checks exact 1080x1920 + size) · T5169: raw = size only (not resized above)
       if (dest) {
-        const qa = qaGate(dest);
+        const qa = qaGate(dest, { dims: type !== 'raw' });
         if (!qa.pass) {
           console.error(`QA FAIL: ${qa.reason}`);
           heartbeat(taskId || '#13', 90, `QA-fail: ${qa.reason}`);
