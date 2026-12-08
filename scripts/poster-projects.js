@@ -113,8 +113,9 @@ function planAdd(currentNames, max, files) {
   const twice = [...new Set(names.filter((n, i) => names.indexOf(n) !== i))];
   if (twice.length) return refuse(`same file name twice in one call: ${twice.join(', ')} (the project lists sources by name)`, twice);
   const have = new Set(currentNames);
-  const already = names.filter((n) => have.has(n));
-  if (already.length) return refuse(`already in the project: ${already.join(', ')} (remove it first, or rename the new file)`, already);
+  // T5169: x.png lands as x.webp, so a listed x.webp already holds that name (it would be a 2nd x.webp)
+  const already = names.filter((n) => landedAs(n, have));
+  if (already.length) return refuse(`already in the project: ${already.map((n) => { const l = landedAs(n, have); return l === n ? n : `${n} (as ${l})`; }).join(', ')} (remove it first, or rename the new file)`, already);
   if (currentNames.length + files.length > max) {
     const room = Math.max(0, max - currentNames.length);
     const over = names.slice(room);
@@ -257,17 +258,26 @@ async function addFiles(page, gid, batches, browserPath) {
   return { added, refused };
 }
 
-/** Delete each target via its row menu ("Actions for <name>" → Delete); counts only a 200 on its DELETE. */
+/**
+ * Delete each target via its row menu ("Actions for <name>" → Delete; no confirm dialog, the click sends the DELETE).
+ * Counts only a 2xx on its DELETE. T5169: the rows render after the open wait, so each row is waited for (20 s).
+ */
 async function removeFiles(page, gid, targets) {
   const removed = []; const failed = [];
-  const gone = new Set();
-  const onRes = (r) => { if (r.request().method() === 'DELETE' && r.status() === 200) { const m = r.url().match(/\/files\/([^/?]+)$/); if (m) gone.add(m[1]); } };
+  const gone = new Set(); const refused = new Map();
+  const onRes = (r) => {
+    if (r.request().method() !== 'DELETE') return;
+    const m = r.url().match(/\/files\/([^/?]+)$/); if (!m) return;
+    if (r.status() >= 200 && r.status() < 300) gone.add(m[1]); else refused.set(m[1], r.status());
+  };
   page.on('response', onRes);
   try {
     await gotoProject(page, gid, 'sources');
     for (const t of targets) {
       // aria-label compared in JS, not in a CSS selector (a name may hold quotes)
-      const btn = await page.evaluateHandle((n) => [...document.querySelectorAll('button')].find((b) => b.getAttribute('aria-label') === `Actions for ${n}`) || null, t.name);
+      const find = () => page.evaluateHandle((n) => [...document.querySelectorAll('button')].find((b) => b.getAttribute('aria-label') === `Actions for ${n}`) || null, t.name);
+      let btn = await find();
+      for (const rowEnd = Date.now() + 20000; !(await btn.evaluate((b) => !!b)) && Date.now() < rowEnd;) { await sleep(500); btn = await find(); }
       if (!(await btn.evaluate((b) => !!b))) { failed.push(`${t.name} (row not on the Sources page)`); continue; }
       await btn.click(); await sleep(800);
       let clicked = false;
@@ -276,9 +286,9 @@ async function removeFiles(page, gid, targets) {
       }
       if (!clicked) { await page.keyboard.press('Escape'); failed.push(`${t.name} (no Delete in its menu)`); continue; }
       const end = Date.now() + 20000;
-      while (Date.now() < end && !gone.has(t.file_id)) await sleep(300);
+      while (Date.now() < end && !gone.has(t.file_id) && !refused.has(t.file_id)) await sleep(300);
       if (gone.has(t.file_id)) { removed.push(t.name); console.log(`[project-files] removed ${t.name}`); }
-      else failed.push(`${t.name} (no DELETE 200 in 20 s)`);
+      else failed.push(`${t.name} (${refused.has(t.file_id) ? `DELETE HTTP ${refused.get(t.file_id)}` : 'no DELETE answer in 20 s'})`);
     }
   } finally { page.off('response', onRes); }
   return { removed, failed };
@@ -355,9 +365,11 @@ async function projectFilesCmd(page, a, { browserPath, dryRun, sourceGate = chec
   const r = await removeFiles(page, p.id, plan.targets);
   const after = new Set((await readProject(page, p.id)).files.map((f) => f.file_id));
   const still = plan.targets.filter((t) => after.has(t.file_id)).map((t) => t.name);
-  console.log(`[project-files] removed ${r.removed.length}/${plan.targets.length} · project now lists ${after.size}`);
-  if (still.length) return refuse(`[project-files] still in the project after remove: ${still.join(', ')}`);
-  if (r.failed.length) return refuse(`[project-files] not removed: ${r.failed.join(' · ')}`);
+  // T5169: the project list is the verdict, and every failure reason is printed (it used to stop at "still in the project")
+  console.log(`[project-files] removed ${plan.targets.length - still.length}/${plan.targets.length} (project list) · project now lists ${after.size}`);
+  const late = r.failed.filter((x) => !still.some((n) => x.startsWith(`${n} (`)));
+  if (late.length) console.log(`[project-files] watcher missed ${late.length}, the project no longer lists them: ${late.join(' · ')}`);
+  if (still.length) return refuse(`[project-files] still in the project after remove: ${still.map((n) => r.failed.find((x) => x.startsWith(`${n} (`)) || `${n} (DELETE answered 2xx)`).join(' · ')}`);
   return 0;
 }
 
