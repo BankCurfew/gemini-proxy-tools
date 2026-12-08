@@ -10,7 +10,7 @@ const puppeteer = require('puppeteer-core');
 const { execFileSync } = require('child_process');
 const fs = require('fs');
 const path = require('path');
-const { POSTER_IMG_SELECTOR, posterImageKeys, newestUnseen } = require('./poster-image-matcher');
+const { POSTER_IMG_SELECTOR, posterImageKeys, posterImageState, replyImageIdx, newestUnseen } = require('./poster-image-matcher');
 
 // ── T4: Config from file ──
 const CONFIG_PATH = path.join(__dirname, 'poster.config.json');
@@ -514,15 +514,19 @@ async function rollBrandChat(page) {
 async function readImageKeys(page) {
   return page.evaluate(posterImageKeys, POSTER_IMG_SELECTOR);
 }
+// T5169: keys + "after the newest user message" — detection reads this, so an old image mounting late is never "new"
+async function readImageState(page) {
+  return page.evaluate(posterImageState, POSTER_IMG_SELECTOR);
+}
 
 // T2478: was a count check (total > baseline) plus a scoped path that is dead in today's DOM (0 author-role/turn
 // nodes, #21). ChatGPT's sliding window keeps the count flat when a new image arrives (6 before = 6 after), so the
 // count said "previous generation" → retry → duplicate gen. Now: the newest image's key is not in the pre-send baseline.
 async function verifyImageGeneration(page, baselineKeys) {
-  const keys = await readImageKeys(page);
+  const keys = await readImageState(page);
   const hit = newestUnseen(keys, baselineKeys);
   return hit ? { valid: true, idx: hit.idx, key: hit.key, totalCount: keys.length, method: 'key' }
-             : { valid: false, reason: `newest image ${keys.length ? keys[keys.length - 1] : '(none)'} was already there before the send` };
+             : { valid: false, reason: replyImageIdx(keys) < 0 ? 'no image under the newest user message (T5169)' : `newest reply image ${keys[replyImageIdx(keys)].key} was already there before the send` };
 }
 
 // ── Auto-resize to 1080x1920 (IG Story) — pad on brand canvas, never distort ──
@@ -1294,7 +1298,7 @@ async function waitForImage(page, taskId, timeoutMs, opts) {
       return { imgCount: imgs.length, isThinking: !!thinking };
     }, POSTER_IMG_SELECTOR);
 
-    const hit = newestUnseen(await readImageKeys(page), baselineKeys);
+    const hit = newestUnseen(await readImageState(page), baselineKeys);
     if (hit) {
       console.log(`\nImage generated! (${elapsed}s, ${hit.key.slice(0, 16)}…)`);
       heartbeat(taskId || '#13', 95, 'image-detected');
@@ -1374,15 +1378,40 @@ async function listImagesSettled(page, { timeoutMs = 45000, intervalMs = 1000 } 
   }
 }
 
+// T5169 (#98): no index = the image of the NEWEST reply (after the newest user message), not the last image on the page:
+// a Project chat holds a hidden copy of the conversation and mounts older images late, so "last" was an old one.
+// Polls until that reply's image is listed and decoded; -1 at the deadline = the newest reply has no image.
+async function newestReplyImage(page, { timeoutMs = 45000, intervalMs = 1000 } = {}) {
+  const deadline = Date.now() + timeoutMs;
+  for (let first = true; ; first = false) {
+    const imgs = await listImages(page), st = await readImageState(page);
+    const idx = st.length === imgs.length ? replyImageIdx(st) : -1;
+    if (idx >= 0 && imgs[idx].w > 0) return { imgs, idx };
+    if (Date.now() >= deadline) return { imgs, idx: -1 };
+    if (first) console.log(`Waiting for the newest reply's image to render (up to ${Math.round(timeoutMs / 1000)}s)...`);
+    await sleep(intervalMs);
+  }
+}
+
 async function downloadImage(page, prefix, indexArg) {
   const dateStr = new Date().toISOString().slice(0, 10);
-  const dalleImgs = await listImagesSettled(page);
+  let dalleImgs, targetIdx;
+  if (indexArg !== undefined) {
+    dalleImgs = await listImagesSettled(page);
+    targetIdx = parseInt(indexArg);
+  } else {
+    ({ imgs: dalleImgs, idx: targetIdx } = await newestReplyImage(page));
+    if (targetIdx < 0 && dalleImgs.length) {
+      console.error('ERROR: the newest reply has no image (T5169: older images are not taken) · fix: wait for the reply, or name one: download <prefix> <index>');
+      dalleImgs.forEach((img, i) => console.log(`  [${i}] ${img.w}x${img.h} ${img.alt || img.src}`));
+      return null;
+    }
+  }
   if (!dalleImgs.length) {
     console.error('ERROR: No large images found');
     return null;
   }
 
-  const targetIdx = indexArg !== undefined ? parseInt(indexArg) : dalleImgs.length - 1;
   if (targetIdx < 0 || targetIdx >= dalleImgs.length) {
     console.error(`ERROR: index ${targetIdx} out of range (0-${dalleImgs.length - 1})`);
     dalleImgs.forEach((img, i) => console.log(`  [${i}] ${img.w}x${img.h} ${img.alt || img.src}`));
@@ -1588,7 +1617,7 @@ async function generate(page, type, brief, taskId) {
     // T2478: after a stall-refresh, look for the image before re-sending (the reloaded page mounts its messages lazily)
     let landed = null;
     if (lastStalled) {
-      for (let i = 0; i < 8 && !landed; i++) { await sleep(2000); landed = newestUnseen(await readImageKeys(page), baselineKeys); }
+      for (let i = 0; i < 8 && !landed; i++) { await sleep(2000); landed = newestUnseen(await readImageState(page), baselineKeys); }
       console.log(landed ? `Image had already landed (${landed.key.slice(0, 16)}…) — not re-sending` : 'No new image after reload — re-sending');
     }
     let result;

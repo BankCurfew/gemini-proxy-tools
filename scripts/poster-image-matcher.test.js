@@ -155,3 +155,51 @@ test('T2478: gallery — second image in the same message gets its own key', () 
   assert.deepStrictEqual(keys, ['msg:m1#0', 'msg:m1#1', 'src:blob:z#0']);
   assert.strictEqual(newestUnseen([], new Set()), null);
 });
+
+// ── T5169 (gemini-proxy-tools#98, admin 8 Dec): Financial Crew PROJECT chat. Probe 12:57 (BotDev-Oracle output/t5169/
+// probe-dom-2.json): the page holds a hidden 0-height copy of the whole conversation BEFORE the visible one, same message
+// ids. Keys count per message id across both copies, so the visible copy of an OLD image lazily mounting after the
+// baseline got a key the baseline lacked (msg:c63#1) → "Image generated! (5s) · verified: from this prompt" on an old image.
+// Rule now: the reply's image is one placed AFTER the newest user message (the prompt just sent), never above it.
+const M = require('./poster-image-matcher');
+// Fake DOM in document order: ['u', id] = user bubble, ['a', id] = poster img in assistant message id
+function withPage(nodes, fn) {
+  const prev = global.document, prevNode = global.Node;
+  const els = nodes.map(([kind, msg], pos) => ({ kind, pos, src: `blob:https://chatgpt.com/x-${msg}`,
+    closest: () => ({ getAttribute: () => msg }),
+    compareDocumentPosition: (o) => (o.pos > pos ? 4 : 2) }));
+  global.Node = { DOCUMENT_POSITION_FOLLOWING: 4 };
+  global.document = { querySelectorAll: (s) => els.filter((e) => (/user-message-bubble/.test(s) ? e.kind === 'u' : e.kind === 'a')) };
+  try { return fn(); } finally { global.document = prev; global.Node = prevNode; }
+}
+// what gen + download read from the page (old code: keys only)
+const pageState = (sel) => (M.posterImageState ? M.posterImageState(sel) : M.posterImageKeys(sel));
+const hidden = [['u', 'u1'], ['a', '924'], ['u', 'u2'], ['a', 'c63'], ['u', 'u3']];
+
+test('T5169 red: gen — the old image c63 mounting late in the visible copy is NOT this prompt\'s image', () => {
+  const base = withPage([...hidden, ['u', 'u1'], ['a', '924'], ['u', 'u2']], () => pageState('img'));   // visible copy half mounted
+  const keysOf = (s) => s.map((x) => (typeof x === 'string' ? x : x.key));
+  // our prompt u3 lands; the visible copy mounts c63 (old) — no new image yet
+  const now = withPage([...hidden, ['u', 'u1'], ['a', '924'], ['u', 'u2'], ['a', 'c63'], ['u', 'u3']], () => pageState('img'));
+  assert.strictEqual(M.newestUnseen(now, new Set(keysOf(base))), null);
+  // the reply's image df5 arrives under u3 → found, index = its place in listImages()
+  const done = withPage([...hidden, ['a', 'df5'], ['u', 'u1'], ['a', '924'], ['u', 'u2'], ['a', 'c63'], ['u', 'u3'], ['a', 'df5']], () => pageState('img'));
+  assert.deepStrictEqual(M.newestUnseen(done, new Set(keysOf(base))), { key: 'msg:df5#1', idx: 5 });
+});
+
+test('T5169 red: download — the newest reply\'s image, not the last old one; none in the newest reply = -1', () => {
+  const pick = (s) => (M.replyImageIdx ? M.replyImageIdx(s) : s.length - 1);   // old code: last image
+  // probe 12:57 shape: hidden 924 c63 df5 · visible 924 c63 [u3] df5
+  const full = withPage([...hidden, ['a', 'df5'], ['u', 'u1'], ['a', '924'], ['u', 'u2'], ['a', 'c63'], ['u', 'u3'], ['a', 'df5']], () => pageState('img'));
+  assert.strictEqual(pick(full), 5);
+  // admin 12:4x: the reply's image not mounted yet → old code took c63 (the last image); now nothing, so download waits / fails
+  const early = withPage([...hidden, ['u', 'u1'], ['a', '924'], ['u', 'u2'], ['a', 'c63'], ['u', 'u3']], () => pageState('img'));
+  assert.strictEqual(pick(early), -1);
+});
+
+test('T5169: no user bubble on the page (old DOM / fakes) → old rule: newest key not in the baseline, last image', () => {
+  if (!M.posterImageState) return;
+  const s = withPage([['a', 'm1'], ['a', 'm2']], () => M.posterImageState('img'));
+  assert.deepStrictEqual(M.newestUnseen(s, new Set(['msg:m1#0'])), { key: 'msg:m2#0', idx: 1 });
+  assert.strictEqual(M.replyImageIdx(s), 1);
+});
