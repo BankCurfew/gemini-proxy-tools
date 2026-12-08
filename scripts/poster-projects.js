@@ -202,6 +202,28 @@ async function sourcesInput(page, timeoutMs = 20000) {
 }
 
 /**
+ * T5169 (gemini-proxy-tools#95, admin 8 Dec): ChatGPT stores image Sources as .webp, so x.png lands as x.webp.
+ * The name a sent file landed under: the exact name, or for .png/.jpg/.jpeg the same stem with .webp. null = not landed.
+ */
+const IMG_TO_WEBP = /\.(png|jpe?g)$/i;
+function landedAs(sent, names) {
+  if (names.has(sent)) return sent;
+  if (IMG_TO_WEBP.test(sent)) { const w = sent.replace(IMG_TO_WEBP, '.webp'); if (names.has(w)) return w; }
+  return null;
+}
+
+/**
+ * Final verdict from the server's file list (readProject after the batches), not from the response watcher alone:
+ * a file the watcher gave up on (no answer in 90 s) that the project lists counts as added; a file the watcher saw
+ * that the project does not list counts as missing. sent = basenames in upload order.
+ */
+function reconcile(sent, afterNames) {
+  const added = []; const notListed = [];
+  for (const n of sent) { const l = landedAs(n, afterNames); if (l) added.push(l === n ? n : `${n} → ${l}`); else notListed.push(n); }
+  return { added, notListed };
+}
+
+/**
  * Upload each file through the Sources input, one per input action (≤10 per batch, page re-opened between batches).
  * A file counts as added only when POST /projects/<gid>/files answered 200 for its name; a non-200 on its POST /files or
  * process_upload_stream, or no answer in 90 s = refused, reported by name. Returns { added, refused }.
@@ -225,8 +247,9 @@ async function addFiles(page, gid, batches, browserPath) {
         if (!input) { refused.push(`${n} (no Sources file input on the page)`); continue; }
         await input.uploadFile(await browserPath(page, f));
         const end = Date.now() + 90000;
-        while (Date.now() < end && !seen.landed.has(n) && !seen.failed.has(n)) await sleep(500);
-        if (seen.landed.has(n)) { added.push(n); console.log(`[project-files] added ${n}`); }
+        while (Date.now() < end && !landedAs(n, seen.landed) && !seen.failed.has(n)) await sleep(500);
+        const l = landedAs(n, seen.landed);
+        if (l) { added.push(n); console.log(`[project-files] added ${n}${l === n ? '' : ` (stored as ${l})`}`); }
         else { const why = seen.failed.get(n) || 'no answer in 90 s'; refused.push(`${n} (${why})`); console.error(`🚫 [project-files] refused ${n}: ${why}`); }
       }
     }
@@ -318,10 +341,12 @@ async function projectFilesCmd(page, a, { browserPath, dryRun, sourceGate = chec
     if (dryRun) { plan.batches.forEach((b, i) => console.log(`  batch ${i + 1}: ${b.map((f) => path.basename(f)).join(', ')}`)); return 0; }
     const r = await addFiles(page, p.id, plan.batches, browserPath);
     const after = new Set((await readProject(page, p.id)).files.map((f) => f.name));
-    const missing = r.added.filter((n) => !after.has(n));   // the response said 200 but the project does not list it
-    console.log(`[project-files] added ${r.added.length}/${a.rest.length} · project now lists ${after.size}`);
-    if (missing.length) return refuse(`[project-files] answered 200 but not in the project list: ${missing.join(', ')}`);
-    if (r.refused.length) return refuse(`[project-files] refused: ${r.refused.join(' · ')}`);
+    // T5169: the project list is the verdict (a watcher timeout on a file that did land is not a refusal)
+    const v = reconcile(a.rest.map((f) => path.basename(f)), after);
+    const late = r.refused.filter((x) => !v.notListed.some((n) => x.startsWith(`${n} (`)));
+    if (late.length) console.log(`[project-files] watcher missed ${late.length}, the project lists them: ${late.join(' · ')}`);
+    console.log(`[project-files] added ${v.added.length}/${a.rest.length} (project list) · project now lists ${after.size}`);
+    if (v.notListed.length) return refuse(`[project-files] not in the project list: ${v.notListed.map((n) => r.refused.find((x) => x.startsWith(`${n} (`)) || `${n} (answered 200)`).join(' · ')}`);
     return 0;
   }
   const plan = planRemove(cur.files, a.rest);
@@ -602,5 +627,5 @@ module.exports = {
   GID_RE, MAX_PER_UPLOAD, CAP, parseArgs, matchProject, planAdd, planRemove,
   configWithProject, configWithBrandProject, writeConfigAtomic,
   listProjects, resolveProject, readProject, addFiles, removeFiles, setInstructions, gotoProject,
-  projectFilesCmd, projectInstructionsCmd, newProjectChat,
+  projectFilesCmd, projectInstructionsCmd, newProjectChat, landedAs, reconcile,
 };
