@@ -76,6 +76,9 @@ function posterImageState(sel) {
   });
 }
 const keyOf = (x) => (typeof x === 'string' ? x : x.key);
+// T5169 N1 (dev): images on the page but no user bubble anywhere = the bubble selector may have drifted, and every pick
+// silently falls back to the old last-image rule → the caller warns
+const bubbleDrift = (state) => state.length > 0 && state.every((x) => typeof x !== 'string' && x.after === null);
 // idx (listImages() index) of the newest reply's image: the last image after the newest user message · -1 = that reply
 // has no image (yet) · no user bubble on the page → the last image (old rule)
 function replyImageIdx(state) {
@@ -97,4 +100,4 @@ function newestUnseen(state, baseline) {
   return baseline.has(key) ? null : { key, idx };
 }
 
-module.exports = { isPosterImageOld, isPosterImage, POSTER_IMG_SELECTOR, posterImageKeys, posterImageState, replyImageIdx, newestUnseen };
+module.exports = { isPosterImageOld, isPosterImage, POSTER_IMG_SELECTOR, posterImageKeys, posterImageState, replyImageIdx, newestUnseen, bubbleDrift };

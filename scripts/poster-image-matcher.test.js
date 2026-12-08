@@ -203,3 +203,10 @@ test('T5169: no user bubble on the page (old DOM / fakes) → old rule: newest k
   assert.deepStrictEqual(M.newestUnseen(s, new Set(['msg:m1#0'])), { key: 'msg:m2#0', idx: 1 });
   assert.strictEqual(M.replyImageIdx(s), 1);
 });
+
+test('T5169 N1: images with no user bubble anywhere = drift (warned) · with a bubble / no images = no drift', () => {
+  assert.strictEqual(typeof M.bubbleDrift, 'function');
+  const none = withPage([['a', 'm1'], ['a', 'm2']], () => M.posterImageState('img'));
+  const some = withPage([['u', 'u1'], ['a', 'm1']], () => M.posterImageState('img'));
+  assert.deepStrictEqual([M.bubbleDrift(none), M.bubbleDrift(some), M.bubbleDrift([]), M.bubbleDrift(['msg:m1#0'])], [true, false, false, false]);
+});
