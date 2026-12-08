@@ -10,7 +10,7 @@ const puppeteer = require('puppeteer-core');
 const { execFileSync } = require('child_process');
 const fs = require('fs');
 const path = require('path');
-const { POSTER_IMG_SELECTOR, posterImageKeys, posterImageState, replyImageIdx, newestUnseen } = require('./poster-image-matcher');
+const { POSTER_IMG_SELECTOR, posterImageKeys, posterImageState, replyImageIdx, newestUnseen, bubbleDrift } = require('./poster-image-matcher');
 
 // ── T4: Config from file ──
 const CONFIG_PATH = path.join(__dirname, 'poster.config.json');
@@ -515,8 +515,15 @@ async function readImageKeys(page) {
   return page.evaluate(posterImageKeys, POSTER_IMG_SELECTOR);
 }
 // T5169: keys + "after the newest user message" — detection reads this, so an old image mounting late is never "new"
+let _driftWarned = false;
 async function readImageState(page) {
-  return page.evaluate(posterImageState, POSTER_IMG_SELECTOR);
+  const st = await page.evaluate(posterImageState, POSTER_IMG_SELECTOR);
+  // T5169 N1: once per run, so a drifted selector is seen instead of quietly picking the last image again
+  if (!_driftWarned && bubbleDrift(st)) {
+    _driftWarned = true;
+    console.error(`⚠️  T5169: ${st.length} image(s) but no user message bubble ([data-user-message-bubble]) on the page: picking the LAST image (old rule) · fix: check the bubble selector in poster-image-matcher.js posterImageState`);
+  }
+  return st;
 }
 
 // T2478: was a count check (total > baseline) plus a scoped path that is dead in today's DOM (0 author-role/turn
