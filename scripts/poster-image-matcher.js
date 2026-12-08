@@ -60,13 +60,41 @@ function posterImageKeys(sel) {
   });
 }
 
-// The newest poster image (last in document order) is new iff its key is not in the pre-send baseline.
-// Only the LAST key counts: an older image re-mounting while scrolling has a key missing from the baseline too,
-// but it mounts ABOVE the newest one, never after it. Returns {key, idx} (idx = listImages() index) or null.
-function newestUnseen(keys, baseline) {
-  if (!keys.length) return null;
-  const key = keys[keys.length - 1];
-  return baseline.has(key) ? null : { key, idx: keys.length - 1 };
+// T5169 (#98): a Project chat renders a hidden 0-height copy of the whole conversation before the visible one (same
+// message ids; probe 8 Dec 12:57), so an OLD image mounting late in the visible copy got a key the baseline lacked and was
+// taken as this prompt's image. State = key + whether the image sits AFTER the newest user message (the prompt just
+// sent) in document order; null = no user bubble on the page (old DOM): the old last-image rule applies.
+// Runs inside page.evaluate — self-contained, keys built exactly like posterImageKeys.
+function posterImageState(sel) {
+  const seen = {};
+  const b = document.querySelectorAll('[data-user-message-bubble="true"]'), last = b.length ? b[b.length - 1] : null;
+  return [...document.querySelectorAll(sel)].map((img) => {
+    const m = img.closest('[data-chatgpt-search-message-ids]');
+    const base = m ? 'msg:' + m.getAttribute('data-chatgpt-search-message-ids') : 'src:' + img.src;
+    seen[base] = (seen[base] || 0) + 1;
+    return { key: base + '#' + (seen[base] - 1), after: last ? !!(last.compareDocumentPosition(img) & Node.DOCUMENT_POSITION_FOLLOWING) : null };
+  });
+}
+const keyOf = (x) => (typeof x === 'string' ? x : x.key);
+// idx (listImages() index) of the newest reply's image: the last image after the newest user message · -1 = that reply
+// has no image (yet) · no user bubble on the page → the last image (old rule)
+function replyImageIdx(state) {
+  for (let i = state.length - 1; i >= 0; i--) {
+    const a = typeof state[i] === 'string' ? null : state[i].after;
+    if (a === null) return i;   // no bubble → old rule: the last one
+    if (a) return i;
+  }
+  return -1;
 }
 
-module.exports = { isPosterImageOld, isPosterImage, POSTER_IMG_SELECTOR, posterImageKeys, newestUnseen };
+// The newest reply's image is new iff its key is not in the pre-send baseline. Only that one counts: an older image
+// re-mounting while scrolling has a key missing from the baseline too, but it sits ABOVE the newest user message
+// (T5169) / above the newest image (T2478). Takes posterImageState() or plain keys. Returns {key, idx} or null.
+function newestUnseen(state, baseline) {
+  const idx = replyImageIdx(state);
+  if (idx < 0) return null;
+  const key = keyOf(state[idx]);
+  return baseline.has(key) ? null : { key, idx };
+}
+
+module.exports = { isPosterImageOld, isPosterImage, POSTER_IMG_SELECTOR, posterImageKeys, posterImageState, replyImageIdx, newestUnseen };
