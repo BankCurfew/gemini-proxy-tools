@@ -82,6 +82,8 @@ async function verifyPage(page, cfg) {
   }, cfg.account_marker_sha256, SEL.composer, SEL.avatar).catch(() => ({ marker: false, composer: 0 }));
   let r = await read();
   for (const until = Date.now() + 15000; !r.marker && Date.now() < until;) { await sleep(500); r = await read(); }
+  // security nit on #102: the page can move during the poll; the marker only counts on the exact Dot thread (red test: another thread showed the marker → ok)
+  if (canonUrl(page.url()) !== canonUrl(cfg.dot_url)) return { ok: false, code: 'WRONG_URL' };
   if (!r.marker) return { ok: false, code: 'WRONG_ACCOUNT' };
   if (r.composer !== 1) return { ok: false, code: 'NO_COMPOSER' };
   return { ok: true };

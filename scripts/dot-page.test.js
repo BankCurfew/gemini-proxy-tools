@@ -130,6 +130,11 @@ test('T5248 a different avatar first, own avatar 2.5 s later (bob diag): right a
   try { assert.deepStrictEqual(await D.verifyPage(w.page, { ...cfg, dot_url: `http://127.0.0.1:${port}/dots/agent1~swap-avatar` }), { ok: true }); } finally { await w.release(); }
 });
 
+test('T5248 page leaves the Dot thread during the marker poll: WRONG_URL even though the new page shows the marker', { skip }, async () => {
+  const w = await fakeWindow();
+  try { assert.deepStrictEqual(await D.verifyPage(w.page, { ...cfg, dot_url: `http://127.0.0.1:${port}/dots/agent1~nav-away` }), { ok: false, code: 'WRONG_URL' }); } finally { await w.release(); }
+});
+
 test('T5248 no avatar at all: still WRONG_ACCOUNT after the wait (fail closed)', { skip }, async () => {
   const w = await fakeWindow();
   try { assert.strictEqual((await D.verifyPage(w.page, { ...cfg, dot_url: `http://127.0.0.1:${port}/no-avatar` })).code, 'WRONG_ACCOUNT'); } finally { await w.release(); }
