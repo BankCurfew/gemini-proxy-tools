@@ -124,6 +124,9 @@ async function start() {
       // T5248 bob diag 9 Dec: a different (Google) avatar first, the account's own avatar ~8 s later; here the src swaps at 2.5 s
       if (req.url.startsWith('/dots/agent1~swap-avatar')) { res.setHeader('content-type', 'text/html'); return res.end(PAGE(`http://127.0.0.1:${port}/img/poster.png`)
         .replace('</body>', `<script>setTimeout(() => { document.querySelector('button[aria-label="Open profile menu"] img').src = 'http://127.0.0.1:${port}/avatars/pv.png'; }, 2500)</script></body>`)); }
+      // T5248 security nit: the page moves to ANOTHER thread (own avatar) during the marker poll
+      if (req.url.startsWith('/dots/agent1~nav-away')) { res.setHeader('content-type', 'text/html'); return res.end(PAGE(`http://127.0.0.1:${port}/img/poster.png`)
+        .replace('</body>', `<script>setTimeout(() => { location.href = '/dots/other~thread9'; }, 1000)</script></body>`)); }
       if (req.url.startsWith('/no-avatar')) { res.setHeader('content-type', 'text/html'); return res.end(PAGE('').replace(/<img alt="" src=""[^>]*>/, '')); }
       if (req.url.startsWith('/wrong-avatar')) { res.setHeader('content-type', 'text/html'); return res.end(PAGE(`http://127.0.0.1:${port}/img/poster.png`)); }
       res.statusCode = 404; res.end('no');
