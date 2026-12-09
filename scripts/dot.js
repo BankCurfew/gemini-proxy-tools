@@ -63,13 +63,13 @@ async function verifyPage(page, cfg) {
   }
   if (canonUrl(page.url()) !== canonUrl(cfg.dot_url)) return { ok: false, code: 'WRONG_URL' };
   await page.waitForSelector(SEL.composer, { timeout: 30000 }).catch(() => null);
-  // T5248 live 9 Dec 18:5x: the avatar img lands ~2.4 s AFTER the composer (probe 5368 / 7961 ms), so reading it at once was
-  // WRONG_ACCOUNT on the right account. Wait for it (bounded); no img after the wait still fails closed below.
-  await page.waitForSelector(SEL.avatar, { timeout: 15000 }).catch(() => null);
   // marker: the profile-button avatar URL (sha256, computed in the page). It is a generic initials avatar, so it is the
   // SECOND check; the first is the Dot thread URL above, which only the owning account can open (another account is
   // redirected away from /dots/<agent>~<thread> → WRONG_URL). Neither reads cookies, storage or tokens.
-  const r = await page.evaluate(async (want, composerSel, avatarSel) => {
+  // T5248 live 9 Dec 18:3x: the avatar is not final when the composer shows: no img yet (dev probe: composer 5368 ms, img
+  // 7961 ms) or a different (Google) avatar first (bob diag: 0 s no match, 8 s match). Read it until it matches, max 15 s;
+  // no match by then = WRONG_ACCOUNT as before (fail closed). Only the boolean leaves the page.
+  const read = () => page.evaluate(async (want, composerSel, avatarSel) => {
     const vis = (e) => { const b = e.getBoundingClientRect(); return b.width > 0 && b.height > 0; };
     const im = document.querySelector(avatarSel);
     let marker = false;
@@ -79,7 +79,9 @@ async function verifyPage(page, cfg) {
     }
     const c = [...document.querySelectorAll(composerSel)].filter(vis);
     return { marker, composer: c.length };
-  }, cfg.account_marker_sha256, SEL.composer, SEL.avatar);
+  }, cfg.account_marker_sha256, SEL.composer, SEL.avatar).catch(() => ({ marker: false, composer: 0 }));
+  let r = await read();
+  for (const until = Date.now() + 15000; !r.marker && Date.now() < until;) { await sleep(500); r = await read(); }
   if (!r.marker) return { ok: false, code: 'WRONG_ACCOUNT' };
   if (r.composer !== 1) return { ok: false, code: 'NO_COMPOSER' };
   return { ok: true };
