@@ -34,6 +34,7 @@ const RISKY = /\b(approve|allow|accept|authori[sz]e|confirm|purchase|buy|pay|che
 // ---------- page adapter ----------
 const SEL = {
   composer: 'main [role="textbox"].ProseMirror, main div[contenteditable="true"][role="textbox"]',
+  avatar: 'button[aria-label="Open profile menu"] img',   // the account marker (verifyPage)
   send: 'main button[aria-label="Send"]',
   msg: 'main article[data-message-id]',
   fileInput: 'main input[type="file"]',
@@ -62,12 +63,15 @@ async function verifyPage(page, cfg) {
   }
   if (canonUrl(page.url()) !== canonUrl(cfg.dot_url)) return { ok: false, code: 'WRONG_URL' };
   await page.waitForSelector(SEL.composer, { timeout: 30000 }).catch(() => null);
+  // T5248 live 9 Dec 18:5x: the avatar img lands ~2.4 s AFTER the composer (probe 5368 / 7961 ms), so reading it at once was
+  // WRONG_ACCOUNT on the right account. Wait for it (bounded); no img after the wait still fails closed below.
+  await page.waitForSelector(SEL.avatar, { timeout: 15000 }).catch(() => null);
   // marker: the profile-button avatar URL (sha256, computed in the page). It is a generic initials avatar, so it is the
   // SECOND check; the first is the Dot thread URL above, which only the owning account can open (another account is
   // redirected away from /dots/<agent>~<thread> → WRONG_URL). Neither reads cookies, storage or tokens.
-  const r = await page.evaluate(async (want, composerSel) => {
+  const r = await page.evaluate(async (want, composerSel, avatarSel) => {
     const vis = (e) => { const b = e.getBoundingClientRect(); return b.width > 0 && b.height > 0; };
-    const im = document.querySelector('button[aria-label="Open profile menu"] img');
+    const im = document.querySelector(avatarSel);
     let marker = false;
     if (im) {
       const h = [...new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(new URL(im.currentSrc || im.src).href)))].map((b) => b.toString(16).padStart(2, '0')).join('');
@@ -75,7 +79,7 @@ async function verifyPage(page, cfg) {
     }
     const c = [...document.querySelectorAll(composerSel)].filter(vis);
     return { marker, composer: c.length };
-  }, cfg.account_marker_sha256, SEL.composer);
+  }, cfg.account_marker_sha256, SEL.composer, SEL.avatar);
   if (!r.marker) return { ok: false, code: 'WRONG_ACCOUNT' };
   if (r.composer !== 1) return { ok: false, code: 'NO_COMPOSER' };
   return { ok: true };

@@ -119,6 +119,17 @@ test('wrong account marker: refused, nothing typed, nothing clicked', { skip }, 
   assert.strictEqual(r.page.state.inputs, 0); assert.deepStrictEqual(r.page.state.clicks, []);
 });
 
+test('T5248 avatar renders 2.5 s after the composer (live 9 Dec): right account passes', { skip }, async () => {
+  setScenario({ replies: [] });
+  const w = await fakeWindow();
+  try { assert.deepStrictEqual(await D.verifyPage(w.page, { ...cfg, dot_url: `http://127.0.0.1:${port}/dots/agent1~late-avatar` }), { ok: true }); } finally { await w.release(); }
+});
+
+test('T5248 no avatar at all: still WRONG_ACCOUNT after the wait (fail closed)', { skip }, async () => {
+  const w = await fakeWindow();
+  try { assert.strictEqual((await D.verifyPage(w.page, { ...cfg, dot_url: `http://127.0.0.1:${port}/no-avatar` })).code, 'WRONG_ACCOUNT'); } finally { await w.release(); }
+});
+
 test('lock held: a second request is refused 75 (busy) and never opens the browser', { skip }, async () => {
   const l = G.takeLock(cfg, 'other');
   try {
