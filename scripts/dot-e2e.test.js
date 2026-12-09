@@ -2,6 +2,9 @@
 // fleet broker) + `dot.js bridge` + `dot.sh` as dot-designer + the fake Dot page (dot-fake-page.js) in a local Chromium
 // (dot-fake-cdp.mjs). Never touches the fleet broker, แบงค์'s Chrome or the real Dot.   node --test scripts/dot-e2e.test.js
 'use strict';
+// #103: a seat shell has DISPLAY=:0, which hangs headless Chromium (page happy path: 190 s CDP timeout; e2e: no reply).
+// The bridge and the fake CDP window inherit this env, so drop it here for the whole run.
+delete process.env.DISPLAY;
 const test = require('node:test');
 const assert = require('node:assert');
 const fs = require('fs');
