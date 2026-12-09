@@ -4,6 +4,9 @@
 // (playwright's cache, via puppeteer-core) loads it; runAsk gets a fake getWindow, so no real slot, Chrome or Dot is touched.
 // The page records every input/click so "nothing typed" and "never clicked approve" are asserted, not assumed.
 'use strict';
+// #103: a seat shell has DISPLAY=:0, which hangs headless Chromium (page happy path: 190 s CDP timeout; e2e: no reply).
+// The bridge and the fake CDP window inherit this env, so drop it here for the whole run.
+delete process.env.DISPLAY;
 const test = require('node:test');
 const assert = require('node:assert');
 const fs = require('fs');
