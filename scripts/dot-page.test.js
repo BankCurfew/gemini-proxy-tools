@@ -253,6 +253,23 @@ test('T5030: Thai-only ask matches on Thai letters (not an empty ASCII signature
   assert.strictEqual(r2.result.code, 'INTERLEAVED', JSON.stringify(r2.result));
 });
 
+// T5030 live 13 Dec 07:25 + 07:31 (designer mxl3qil6, mxl3z71e): ONE new self bubble, match:false, bubble innerText +19 chars
+// over the typed text on both = ChatGPT's own chrome (sr-only "You" heading + "Read/Sent <time>" status) inside the article.
+test('T5030: bubble chrome marked data-markdown-copy=exclude (You heading, Sent status, time) → still ours (red before the fix)', { skip }, async () => {
+  setScenario({ chrome: true, replies: ['NOT MADE'] });
+  const r = await ask('[designer] Please attach the poster file you made earlier. Do not generate a new image. If it was never made, reply NOT MADE.');
+  assert.strictEqual(r.result.code, 'OK', JSON.stringify(r.result)); assert.strictEqual(r.exit, 0);
+  setScenario({ chrome: true, renderMd: true, replies: ['all three ok'] });
+  const r2 = await ask(LIST_ASK);
+  assert.strictEqual(r2.result.code, 'OK', JSON.stringify(r2.result));
+});
+
+test('T5030 chrome control: with the same chrome, a different self bubble before ours → still INTERLEAVED', { skip }, async () => {
+  setScenario({ chrome: true, replies: ['x'], userBefore: 'question from bank about the charity run poster on sunday' });
+  const r = await ask('[designer] Please attach the poster file you made earlier. Do not generate a new image. If it was never made, reply NOT MADE.');
+  assert.strictEqual(r.result.code, 'INTERLEAVED', JSON.stringify(r.result));
+});
+
 test('T5030: a 2nd new self bubble that ALSO matches ours → INTERLEAVED, nothing returned', { skip }, async () => {
   setScenario({ renderMd: true, replies: ['answer'], echoTwice: true });
   const r = await ask(TABLE_ASK);

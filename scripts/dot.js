@@ -144,6 +144,16 @@ const typedText = (t) => `${ASK_PREAMBLE}\n\n${t}`;
 async function messages(page, wantSig = null, nameSigs = []) {
   const fn = `async (sel, w, names) => {
     const sig = ${sig.toString()}; const sigMatch = ${sigMatch.toString()};
+    // T5030 live 13 Dec 07:25/07:31: ChatGPT now puts its own chrome INSIDE each user article (sr-only <h4>You</h4>, a
+    // role=status "Read 7:32 AM", a <time>), all marked data-markdown-copy="exclude" (= left out of Copy). innerText took
+    // the visible ones: bubble +19 chars, match:false, 2 false INTERLEAVED for designer. The signature reads the rendered
+    // text nodes outside those marked nodes (checked up to the article only; hidden nodes skipped, as innerText does).
+    const bodyText = (a) => { const tw = document.createTreeWalker(a, NodeFilter.SHOW_TEXT); let t = '', n;
+      while ((n = tw.nextNode())) { let e = n.parentElement, out = false;
+        for (; e && e !== a.parentElement; e = e.parentElement) if (e.getAttribute('data-markdown-copy') === 'exclude') { out = true; break; }
+        if (out || (n.parentElement.checkVisibility && !n.parentElement.checkVisibility({ visibilityProperty: true }))) continue;
+        t += n.textContent + ' '; }
+      return t; };
     const h8 = async (t) => { try { return [...new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(t)))].slice(0, 4).map((b) => b.toString(16).padStart(2, '0')).join(''); } catch (e) { return 'nosubtle'; } };
     const out = [];
     for (const a of document.querySelectorAll(sel)) {
@@ -154,7 +164,7 @@ async function messages(page, wantSig = null, nameSigs = []) {
         busy: !!a.querySelector('[aria-busy="true"], .result-streaming, [data-streaming="true"]'), match: false };
       // names come off BOTH sides: a chip label in the bubble, and the ask text naming its own file (live 6 Dec 11:33,
       // "… ref-4-news-cake-45.png" stripped from the bubble only = 17 chars short = false INTERLEAVED)
-      if (!dot && w !== null) { let s = sig(a.innerText), ww = w; const full = s; for (const n of names) if (n) { s = s.split(n).join(''); ww = ww.split(n).join(''); }
+      if (!dot && w !== null) { let s = sig(bodyText(a)), ww = w; const full = s; for (const n of names) if (n) { s = s.split(n).join(''); ww = ww.split(n).join(''); }
         m.match = self && sigMatch(s, ww); m.sha8 = await h8(full); }
       out.push(m);
     }

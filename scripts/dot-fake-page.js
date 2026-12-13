@@ -77,8 +77,14 @@ const PAGE = (avatar) => `<!doctype html><html><body>
     const sent = [...tiles.querySelectorAll('.tile span')].map((x) => x.textContent); tiles.innerHTML = '';
     await fetch('/sent', { method: 'POST', body: JSON.stringify(sent) });
     const sc = await (await fetch('/scenario')).json();
-    const typed = sc.renderMd ? md(raw) : esc(raw);
-    if (sc.userBefore) add(false, sc.userBefore);              // แบงค์ typed just before our message landed
+    // T5030 live 13 Dec (tools/t5030/dot-skeleton-probe.mjs): every user bubble now carries UI chrome marked
+    // data-markdown-copy="exclude": an sr-only <h4>You</h4>, a role=status line ("Read 7:32 AM", shown right after send)
+    // and a display:none <time>. innerText picks up the visible ones → bubble sig ≠ typed sig → false INTERLEAVED.
+    const SR = 'position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0';
+    const chromed = (h) => sc.chrome ? '<h4 style="' + SR + '" data-markdown-copy="exclude">You</h4><div class="message-text">' + h +
+      '</div><div role="status" data-markdown-copy="exclude"><span>Sent 7:25 AM</span></div><time data-markdown-copy="exclude" style="display:none">7:25 AM</time>' : h;
+    const typed = chromed(sc.renderMd ? md(raw) : esc(raw));
+    if (sc.userBefore) add(false, chromed(sc.userBefore));        // แบงค์ typed just before our message landed
     const chips = sent.filter((n) => !/\\.(png|jpe?g|webp)$/i.test(n)).map((n) => '<div class="chip">' + esc(n) + '</div>').join('');
     if (!sc.noEcho) add(false, chips + typed);                 // noEcho: our message never shows
     if (sc.echoTwice) add(false, typed);                       // a 2nd bubble that also matches ours
