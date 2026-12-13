@@ -1103,7 +1103,38 @@ async function attachFiles(page, files) {
   } finally { page.off('request', onReq); page.off('response', onRes); }
 }
 
+// T5322 (designer 13 Dec): `attach` with no message leaves the file staged in the composer, and the draft is shared by every
+// tab of the profile, so the next prompt in that chat carries it. Remove the visible composer's chips ("Remove <file>" buttons,
+// probed tools/t5321/chip-probe-run1.txt) one per pass and read back; returns how many are left (0 = clear).
+async function clearAttachments(page) {
+  await page.waitForSelector('form input[type="file"]', { timeout: COMPOSER_WAIT_MS }).catch(() => null);
+  const removeOne = () => page.evaluate(() => {
+    const form = [...document.querySelectorAll('form')].find((f) => { const r = f.getBoundingClientRect(); return r.width > 0 && r.height > 0; });
+    const btn = form && form.querySelector('[data-composer-attachments] button[aria-label^="Remove "]');
+    if (!btn) return null;
+    const label = btn.getAttribute('aria-label'); btn.click(); return label;
+  });
+  const left = () => page.evaluate(() => {
+    const form = [...document.querySelectorAll('form')].find((f) => { const r = f.getBoundingClientRect(); return r.width > 0 && r.height > 0; });
+    return form ? form.querySelectorAll('[data-composer-attachments] button[aria-label^="Remove "]').length : -1;
+  });
+  for (let pass = 0; pass < 20; pass++) {
+    const label = await removeOne();
+    if (!label) break;
+    console.log(`[attach --clear] ${label}`);
+    await sleep(500);
+  }
+  return left();
+}
+
 async function attachCmd(page, args) {
+  if (args[0] === '--clear') {
+    if (DRY_RUN) { console.log('[dry-run] would remove every staged attachment from the composer'); return; }
+    const n = await clearAttachments(page);
+    if (n === 0) console.log('[attach --clear] composer has 0 staged attachments');
+    else { console.error(`🚫 attach --clear: ${n < 0 ? 'no visible composer' : `${n} attachment(s) still staged`}`); process.exitCode = 1; }
+    return;
+  }
   const files = [];
   while (args.length && ATTACH_EXT.has(path.extname(args[0]).toLowerCase()) ) files.push(path.resolve(args.shift()));
   const message = args.join(' ').trim();
@@ -1979,6 +2010,7 @@ Commands:
   images              List all DALL-E images with index numbers
   roll-brand          Force rotate to fresh brand chat
   attach <img>... [msg]  Upload image(s) into the composer; with msg = send together (read-back checks the turn)
+  attach --clear         Remove every staged attachment from the composer, read back 0 (T5322)
   reply [--wait]      Print the last ChatGPT reply TEXT (no images); --wait = until it stops writing
   log <out.md>        Save the whole conversation (user/assistant text + image ids) to a file
 
@@ -2180,4 +2212,4 @@ if (require.main === module) main()
     if (e instanceof TabBusyError) { console.error('⏳', e.message); await cleanupCreatedPages(); process.exit(EXIT_TAB_BUSY); }
     console.error('ERROR:', e.message); process.exit(1);
   });   // T2790: requirable by test/t2790-stalled-send.test.js
-module.exports = { composerFileInput, logToFeed, assertBrandMatch, sendAndConfirm, promptCmd, installComposerFinder, liveRenders, attachFiles, heartbeat, serverLanded, sessionGateVerdict, brandEntryAfterNewChat, newChatStartUrl, browserPath, qaGate, qaChecksDims, resizeToIG, listImagesSettled };   // T4307: listImagesSettled for test/t4307-wait-for-images   // T3014: attachFiles for test/t3014-attach-wait
+module.exports = { clearAttachments, composerFileInput, logToFeed, assertBrandMatch, sendAndConfirm, promptCmd, installComposerFinder, liveRenders, attachFiles, heartbeat, serverLanded, sessionGateVerdict, brandEntryAfterNewChat, newChatStartUrl, browserPath, qaGate, qaChecksDims, resizeToIG, listImagesSettled };   // T4307: listImagesSettled for test/t4307-wait-for-images   // T3014: attachFiles for test/t3014-attach-wait
