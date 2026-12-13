@@ -1023,13 +1023,31 @@ async function browserPath(page, f) {
   try { return execFileSync('wslpath', ['-w', f], { encoding: 'utf-8' }).trim(); } catch { return f; }
 }
 
+// T5321 (designer 13 Dec, mascot chat, slot L4, 2 stalls "no upload request left the page"): the brand chat now renders TWO
+// composer forms (4 file inputs each) and the first one is hidden (0x0); the first-match pick handed the file to the hidden
+// form, which uploads nothing. A fresh chat has one form, so it never showed there. Pick an input of a VISIBLE form;
+// if no form has a size (nothing measurable) keep the old first-match pick.
+async function composerFileInput(page) {
+  const cands = [];
+  for (const h of await page.$$('form input[type="file"]')) {
+    const m = await h.evaluate((e) => {
+      const r = e.closest('form').getBoundingClientRect();
+      return { vis: r.width > 0 && r.height > 0, img: e.getAttribute('accept') === 'image/*' };
+    }).catch(() => ({ vis: false, img: false }));
+    cands.push({ h, ...m });
+  }
+  const vis = cands.filter((c) => c.vis);
+  const pool = vis.length ? vis : cands;
+  return (pool.find((c) => c.img) || pool[0] || {}).h || null;
+}
+
 // Success = one 200 from /backend-api/files/process_upload_stream per file (the upload finished server-side).
 // The "Remove <file>" button is NOT a success signal: it renders on a failed chip too.
 async function attachFiles(page, files) {
   // T3014 (designer 14 Oct, 3 fails "no file input"): ChatGPT mounts the composer form late on a long image chat (probe: no
   // form at all, then 4 file inputs minutes later, no click needed). Wait for it instead of checking once.
   await page.waitForSelector('form input[type="file"]', { timeout: COMPOSER_WAIT_MS }).catch(() => null);
-  const input = await page.$('form input[type="file"][accept="image/*"]') || await page.$('form input[type="file"]');
+  const input = await composerFileInput(page);
   if (!input) { console.error(`🚫 attach: no file input in the composer after ${Math.round(COMPOSER_WAIT_MS / 1000)} s (chat still loading, or ChatGPT changed the composer)`); return false; }
   let processed = 0;
   // T4932: an upload is 3 legs: POST /backend-api/files (create) → PUT <cdn>/raw (bytes) → POST .../process_upload_stream.
@@ -1055,7 +1073,7 @@ async function attachFiles(page, files) {
     // T2913: the composer input has no `multiple`, so uploadFile(a, b) throws "Multiple file uploads only work with
     // <input type=file multiple>". One file per call, each waited to its 200, re-querying the input (React re-mounts it).
     for (let k = 0; k < files.length; k++) {
-      const inp = k === 0 ? input : (await page.$('form input[type="file"][accept="image/*"]') || await page.$('form input[type="file"]'));
+      const inp = k === 0 ? input : await composerFileInput(page);
       if (!inp) { console.error(`🚫 attach: file input gone after ${k}/${files.length} uploads`); return false; }
       legs = [];
       await inp.uploadFile(await browserPath(page, files[k]));
@@ -2162,4 +2180,4 @@ if (require.main === module) main()
     if (e instanceof TabBusyError) { console.error('⏳', e.message); await cleanupCreatedPages(); process.exit(EXIT_TAB_BUSY); }
     console.error('ERROR:', e.message); process.exit(1);
   });   // T2790: requirable by test/t2790-stalled-send.test.js
-module.exports = { logToFeed, assertBrandMatch, sendAndConfirm, promptCmd, installComposerFinder, liveRenders, attachFiles, heartbeat, serverLanded, sessionGateVerdict, brandEntryAfterNewChat, newChatStartUrl, browserPath, qaGate, qaChecksDims, resizeToIG, listImagesSettled };   // T4307: listImagesSettled for test/t4307-wait-for-images   // T3014: attachFiles for test/t3014-attach-wait
+module.exports = { composerFileInput, logToFeed, assertBrandMatch, sendAndConfirm, promptCmd, installComposerFinder, liveRenders, attachFiles, heartbeat, serverLanded, sessionGateVerdict, brandEntryAfterNewChat, newChatStartUrl, browserPath, qaGate, qaChecksDims, resizeToIG, listImagesSettled };   // T4307: listImagesSettled for test/t4307-wait-for-images   // T3014: attachFiles for test/t3014-attach-wait

@@ -14,13 +14,13 @@ const results = []; const check = (n, ok, d) => { results.push(ok); console.log(
 const capture = async (fn) => { const orig = console.error; let err = ''; console.error = (...a) => { err += a.join(' ') + '\n'; }; try { return { r: await fn(), err }; } finally { console.error = orig; } };
 (async () => {
   const waited = [];
-  const never = { waitForSelector: (sel, o) => { waited.push([sel, o.timeout]); return new Promise((_, rej) => setTimeout(() => rej(new Error('timeout')), o.timeout)); }, $: async () => null, on() {}, off() {} };
+  const never = { waitForSelector: (sel, o) => { waited.push([sel, o.timeout]); return new Promise((_, rej) => setTimeout(() => rej(new Error('timeout')), o.timeout)); }, $: async () => null, $$: async () => [], on() {}, off() {} };
   const t0 = Date.now(); const a = await capture(() => attachFiles(never, ['/x/a.png']));
   check('A never mounts → false', a.r === false, `${Date.now() - t0} ms`);
   check('A message says it waited 3 s', /no file input in the composer after 3 s/.test(a.err), a.err.trim().slice(0, 100));
   check('B waited on form input[type="file"] with the knob timeout', JSON.stringify(waited) === JSON.stringify([['form input[type="file"]', 3000]]), JSON.stringify(waited));
-  const input = { uploadFile: async () => { throw new Error('upload reached'); } };
-  const there = { waitForSelector: async () => input, $: async () => input, on() {}, off() {}, evaluate: async () => false };
+  const input = { uploadFile: async () => { throw new Error('upload reached'); }, evaluate: async () => ({ vis: true, img: true }) };   // T5321: composerFileInput reads the form's size
+  const there = { waitForSelector: async () => input, $: async () => input, $$: async () => [input], on() {}, off() {}, evaluate: async () => false };
   const c = await capture(() => attachFiles(there, ['/x/a.png']).catch((e) => e.message));
   check('C input present → no "no file input", upload path reached', !/no file input/.test(c.err) && /upload reached|browserPath|ENOENT|wslpath/i.test(String(c.r) + c.err), String(c.r).slice(0, 80));
   // D (new-chat 2/2 "no visible composer"): sendAndConfirm polls the composer-ready check BEFORE its first send step

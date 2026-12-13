@@ -22,7 +22,7 @@ function fakePage(legs) {
   const h = { request: [], response: [] };
   const emit = (ev, x) => h[ev].forEach((f) => f(x));
   const req = (method, url) => ({ method: () => method, url: () => url });
-  const input = { uploadFile: async () => {
+  const input = { evaluate: async () => ({ vis: true, img: true }), uploadFile: async () => {   // T5321: composerFileInput reads the form's size
     for (const [method, url, status] of legs) {
       const q = req(method, url);
       emit('request', q);
@@ -30,7 +30,7 @@ function fakePage(legs) {
     }
   } };
   return {
-    waitForSelector: async () => input, $: async () => input,
+    waitForSelector: async () => input, $: async () => input, $$: async () => [input],
     on: (ev, f) => h[ev] && h[ev].push(f), off: (ev, f) => { if (h[ev]) h[ev] = h[ev].filter((g) => g !== f); },
     evaluate: async (fn) => { const s = fn.toString(); if (/visibilityState/.test(s)) return 'hidden'; return false; },
   };
