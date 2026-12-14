@@ -75,7 +75,7 @@ function getActiveBrandChatId() {
 // Commands that don't need --brand
 // T4249: the project commands name a ChatGPT Project (--project), not a brand chat
 // T4279: create-project names no brand; move-chat checks its --brand itself (refusal with a fix line, before any browser work)
-const BRAND_EXEMPT_CMDS = new Set(['help', 'resolve', 'status', 'st', 'images', 'imgs', 'project-files', 'project-instructions', 'create-project', 'move-chat']);
+const BRAND_EXEMPT_CMDS = new Set(['help', 'resolve', 'status', 'st', 'images', 'imgs', 'project-files', 'project-instructions', 'create-project', 'move-chat', 'find-chat']);
 const currentCmd = process.argv[2];
 let BRAND_CHAT_URL;
 if (BRAND_EXEMPT_CMDS.has(currentCmd) || !currentCmd) {
@@ -1822,6 +1822,50 @@ function newChatStartUrl(entry, projects) {
   return `https://chatgpt.com/g/${gid}/project`;
 }
 
+// T5346 (designer T5331: "The Millionaire's Club" chat id): find-chat --title <text>, a READ-ONLY search of the account's chat
+// list by title. Server list (/backend-api/conversations, newest first, up to FIND_CHAT_MAX chats), nothing navigated or changed.
+// Prints only the matches: the rest of แบงค์'s chat titles never reach the output.
+const FIND_CHAT_MAX = 1000;
+// security dceca0b4 MUST: a short term matches nearly every title, so it would list most of แบงค์'s chats
+const FIND_CHAT_MIN_TERM = 3, FIND_CHAT_MAX_HITS = 20;
+const normTitle = (s) => String(s || '').normalize('NFC').replace(/[‘’]/g, "'").replace(/\s+/g, ' ').trim().toLowerCase();
+function matchChats(items, q) {
+  const n = normTitle(q);
+  if (!n) return [];
+  return items.filter(c => c && c.id && normTitle(c.title).includes(n)).map(c => ({ id: c.id, title: c.title, updated: c.update_time || '' }));
+}
+async function listChats(page, max = FIND_CHAT_MAX) {
+  return page.evaluate(async (max) => {
+    const s = await (await fetch('/api/auth/session')).json();
+    if (!s || !s.accessToken) return { error: 'no session token (logged out?)' };
+    const H = { Authorization: `Bearer ${s.accessToken}` }, out = [];
+    let total = null;
+    while (out.length < max) {
+      const r = await fetch(`/backend-api/conversations?offset=${out.length}&limit=100&order=updated`, { headers: H });
+      if (!r.ok) return { error: `HTTP ${r.status} at offset ${out.length}`, items: out, total };
+      const d = await r.json(), its = Array.isArray(d.items) ? d.items : [];
+      if (typeof d.total === 'number') total = d.total;
+      for (const c of its) out.push({ id: c.id, title: c.title, update_time: c.update_time });
+      if (!its.length || (total !== null && out.length >= total)) break;
+    }
+    return { items: out, total };
+  }, max);
+}
+async function findChat(page, q) {
+  const r = await listChats(page);
+  if (r.error) throw new Error(`find-chat: ${r.error} (nothing changed) · fix: check the ChatGPT login in the slot ${SLOT} window`);
+  const scope = `${r.items.length} chats read${r.total !== null && r.total > r.items.length ? ` of ${r.total} (newest first, cap ${FIND_CHAT_MAX})` : ''}`;
+  const out = formatMatches(matchChats(r.items, q), q, scope, cfg.chatgpt_url);
+  for (const l of out.lines) console.log(l);
+  return out.code;
+}
+/** pure: what find-chat prints. > FIND_CHAT_MAX_HITS matches = the count only, no titles (exit 2: narrow the term) */
+function formatMatches(hits, q, scope, base = 'https://chatgpt.com') {
+  if (!hits.length) return { code: 1, lines: [`no chat title contains "${q}" · ${scope} (the account's chat list; chats inside a Project were not checked to be in it)`] };
+  if (hits.length > FIND_CHAT_MAX_HITS) return { code: 2, lines: [`${hits.length} chats match "${q}" (more than ${FIND_CHAT_MAX_HITS}): no titles printed, use a longer --title · ${scope}`] };
+  return { code: 0, lines: [...hits.map(h => `${h.id}  ${String(h.updated).slice(0, 10)}  ${h.title}  ${base}/c/${h.id}`), `${hits.length} match(es) · ${scope}`] };
+}
+
 async function newChat(page, rawBrandName) {
   const brandName = rawBrandName.toLowerCase();
   console.log(`[new-chat] Creating new ChatGPT chat for brand: ${brandName}`);
@@ -1996,6 +2040,9 @@ Commands:
                       (export to md)
   project-instructions get|set --project <name|g-p-id> [file]  get = print (or write to file) · set = Project
                       settings → Save, read back byte-equal
+  find-chat --title <text>  READ-ONLY: chats whose title contains <text> (≥3 characters, case-insensitive, newest
+                      first, ≤1000 chats): id · date · title · URL; prints only the matches · exit 1 = none ·
+                      more than 20 = the count only, no titles (exit 2)
   create-project --name <name> [--instructions-file <md>]  Create a ChatGPT Project (sidebar → New project), print
                       its g-p id, save projects.<name>; a name that already exists once = its id, nothing created
                       (2+ = refused) · --instructions-file = Project settings → Save, read back byte-equal
@@ -2060,6 +2107,14 @@ Examples:
     return;
   }
 
+  // T5346: find-chat needs its --title before any browser work
+  let findTitle = null;
+  if (cmd === 'find-chat') {
+    const i = process.argv.indexOf('--title');
+    findTitle = i >= 0 ? process.argv[i + 1] : null;
+    if (!findTitle || normTitle(findTitle).length < FIND_CHAT_MIN_TERM) { console.error(`Usage: poster.js find-chat --title "<part of the chat title, ≥${FIND_CHAT_MIN_TERM} characters>"   (read-only)`); process.exitCode = 1; return; }
+  }
+
   // T4249: project commands parse their own flags from the raw argv (and refuse a bad one before any browser work)
   // T4279: so this runs BEFORE the T1097 session gate (that gate spawns a CDP check: a typo'd brand got a session error)
   const PROJECT_CMDS = new Set(['project-files', 'project-instructions', 'create-project', 'move-chat']);
@@ -2109,7 +2164,7 @@ Examples:
   let browser, page;
   try {
     await waitRenderIdle('connect');
-    ({ browser, page } = (cmd === 'new-chat' || cmd === 'rename' || projArgs) ? await connectAnyChatgptTab() : await connect());
+    ({ browser, page } = (cmd === 'new-chat' || cmd === 'rename' || cmd === 'find-chat' || projArgs) ? await connectAnyChatgptTab() : await connect());
   } catch (e) {
     if (e instanceof TabBusyError) { console.error('⏳', e.message); process.exit(EXIT_TAB_BUSY); }
     throw e;
@@ -2180,6 +2235,9 @@ Examples:
       case 'move-chat':
         process.exitCode = await projects.moveChatCmd(page, projArgs, { brand: BRAND_FLAG, configPath: CONFIG_PATH, dryRun: DRY_RUN });
         break;
+      case 'find-chat':
+        process.exitCode = await findChat(page, findTitle);
+        break;
       case 'new-chat': {
         if (projArgs) { process.exitCode = await projects.newProjectChat(page, projArgs, { sendAndConfirm }); break; }
         const brandName = BRAND_FLAG || args[0];
@@ -2212,4 +2270,4 @@ if (require.main === module) main()
     if (e instanceof TabBusyError) { console.error('⏳', e.message); await cleanupCreatedPages(); process.exit(EXIT_TAB_BUSY); }
     console.error('ERROR:', e.message); process.exit(1);
   });   // T2790: requirable by test/t2790-stalled-send.test.js
-module.exports = { clearAttachments, composerFileInput, logToFeed, assertBrandMatch, sendAndConfirm, promptCmd, installComposerFinder, liveRenders, attachFiles, heartbeat, serverLanded, sessionGateVerdict, brandEntryAfterNewChat, newChatStartUrl, browserPath, qaGate, qaChecksDims, resizeToIG, listImagesSettled };   // T4307: listImagesSettled for test/t4307-wait-for-images   // T3014: attachFiles for test/t3014-attach-wait
+module.exports = { matchChats, formatMatches, clearAttachments, composerFileInput, logToFeed, assertBrandMatch, sendAndConfirm, promptCmd, installComposerFinder, liveRenders, attachFiles, heartbeat, serverLanded, sessionGateVerdict, brandEntryAfterNewChat, newChatStartUrl, browserPath, qaGate, qaChecksDims, resizeToIG, listImagesSettled };   // T4307: listImagesSettled for test/t4307-wait-for-images   // T3014: attachFiles for test/t3014-attach-wait
