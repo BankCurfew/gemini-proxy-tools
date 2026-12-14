@@ -73,7 +73,7 @@ node scripts/poster.js generate "ประกันชีวิต CI" --type pr
 
 ### Find a chat id by title (T5346, `find-chat`)
 
-- `node poster.js find-chat --title "<part of the title>"`: READ-ONLY. Reads the account's chat list (newest first, up to 1000) in the slot tab and prints only the matching chats (id · date · title · URL); exit 1 = no match. Nothing is opened, renamed or sent. Chats inside a Project were not checked to be in that list.
+- `node poster.js find-chat --title "<part of the title>"`: READ-ONLY. Reads the account's chat list (newest first, up to 1000) in the slot tab and prints only the matching chats (id · date · title · URL); exit 1 = no match. The term must be ≥3 characters, and more than 20 matches prints the count only, no titles (exit 2), so a short term cannot list แบงค์'s chats (security dceca0b4). Nothing is opened, renamed or sent. Chats inside a Project were not checked to be in that list.
 
 ### Create a project / move a brand chat in (T4279, `create-project` / `move-chat`)
 

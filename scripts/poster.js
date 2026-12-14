@@ -1826,6 +1826,8 @@ function newChatStartUrl(entry, projects) {
 // list by title. Server list (/backend-api/conversations, newest first, up to FIND_CHAT_MAX chats), nothing navigated or changed.
 // Prints only the matches: the rest of แบงค์'s chat titles never reach the output.
 const FIND_CHAT_MAX = 1000;
+// security dceca0b4 MUST: a short term matches nearly every title, so it would list most of แบงค์'s chats
+const FIND_CHAT_MIN_TERM = 3, FIND_CHAT_MAX_HITS = 20;
 const normTitle = (s) => String(s || '').normalize('NFC').replace(/[‘’]/g, "'").replace(/\s+/g, ' ').trim().toLowerCase();
 function matchChats(items, q) {
   const n = normTitle(q);
@@ -1852,12 +1854,16 @@ async function listChats(page, max = FIND_CHAT_MAX) {
 async function findChat(page, q) {
   const r = await listChats(page);
   if (r.error) throw new Error(`find-chat: ${r.error} (nothing changed) · fix: check the ChatGPT login in the slot ${SLOT} window`);
-  const hits = matchChats(r.items, q);
   const scope = `${r.items.length} chats read${r.total !== null && r.total > r.items.length ? ` of ${r.total} (newest first, cap ${FIND_CHAT_MAX})` : ''}`;
-  if (!hits.length) { console.log(`no chat title contains "${q}" · ${scope} (the account's chat list; chats inside a Project were not checked to be in it)`); return 1; }
-  for (const h of hits) console.log(`${h.id}  ${String(h.updated).slice(0, 10)}  ${h.title}  ${cfg.chatgpt_url}/c/${h.id}`);
-  console.log(`${hits.length} match(es) · ${scope}`);
-  return 0;
+  const out = formatMatches(matchChats(r.items, q), q, scope, cfg.chatgpt_url);
+  for (const l of out.lines) console.log(l);
+  return out.code;
+}
+/** pure: what find-chat prints. > FIND_CHAT_MAX_HITS matches = the count only, no titles (exit 2: narrow the term) */
+function formatMatches(hits, q, scope, base = 'https://chatgpt.com') {
+  if (!hits.length) return { code: 1, lines: [`no chat title contains "${q}" · ${scope} (the account's chat list; chats inside a Project were not checked to be in it)`] };
+  if (hits.length > FIND_CHAT_MAX_HITS) return { code: 2, lines: [`${hits.length} chats match "${q}" (more than ${FIND_CHAT_MAX_HITS}): no titles printed, use a longer --title · ${scope}`] };
+  return { code: 0, lines: [...hits.map(h => `${h.id}  ${String(h.updated).slice(0, 10)}  ${h.title}  ${base}/c/${h.id}`), `${hits.length} match(es) · ${scope}`] };
 }
 
 async function newChat(page, rawBrandName) {
@@ -2034,8 +2040,9 @@ Commands:
                       (export to md)
   project-instructions get|set --project <name|g-p-id> [file]  get = print (or write to file) · set = Project
                       settings → Save, read back byte-equal
-  find-chat --title <text>  READ-ONLY: chats whose title contains <text> (case-insensitive, newest first, ≤1000
-                      chats): id · date · title · URL; prints only the matches · exit 1 = none
+  find-chat --title <text>  READ-ONLY: chats whose title contains <text> (≥3 characters, case-insensitive, newest
+                      first, ≤1000 chats): id · date · title · URL; prints only the matches · exit 1 = none ·
+                      more than 20 = the count only, no titles (exit 2)
   create-project --name <name> [--instructions-file <md>]  Create a ChatGPT Project (sidebar → New project), print
                       its g-p id, save projects.<name>; a name that already exists once = its id, nothing created
                       (2+ = refused) · --instructions-file = Project settings → Save, read back byte-equal
@@ -2105,7 +2112,7 @@ Examples:
   if (cmd === 'find-chat') {
     const i = process.argv.indexOf('--title');
     findTitle = i >= 0 ? process.argv[i + 1] : null;
-    if (!findTitle || !normTitle(findTitle)) { console.error('Usage: poster.js find-chat --title "<part of the chat title>"   (read-only)'); process.exitCode = 1; return; }
+    if (!findTitle || normTitle(findTitle).length < FIND_CHAT_MIN_TERM) { console.error(`Usage: poster.js find-chat --title "<part of the chat title, ≥${FIND_CHAT_MIN_TERM} characters>"   (read-only)`); process.exitCode = 1; return; }
   }
 
   // T4249: project commands parse their own flags from the raw argv (and refuse a bad one before any browser work)
@@ -2263,4 +2270,4 @@ if (require.main === module) main()
     if (e instanceof TabBusyError) { console.error('⏳', e.message); await cleanupCreatedPages(); process.exit(EXIT_TAB_BUSY); }
     console.error('ERROR:', e.message); process.exit(1);
   });   // T2790: requirable by test/t2790-stalled-send.test.js
-module.exports = { matchChats, clearAttachments, composerFileInput, logToFeed, assertBrandMatch, sendAndConfirm, promptCmd, installComposerFinder, liveRenders, attachFiles, heartbeat, serverLanded, sessionGateVerdict, brandEntryAfterNewChat, newChatStartUrl, browserPath, qaGate, qaChecksDims, resizeToIG, listImagesSettled };   // T4307: listImagesSettled for test/t4307-wait-for-images   // T3014: attachFiles for test/t3014-attach-wait
+module.exports = { matchChats, formatMatches, clearAttachments, composerFileInput, logToFeed, assertBrandMatch, sendAndConfirm, promptCmd, installComposerFinder, liveRenders, attachFiles, heartbeat, serverLanded, sessionGateVerdict, brandEntryAfterNewChat, newChatStartUrl, browserPath, qaGate, qaChecksDims, resizeToIG, listImagesSettled };   // T4307: listImagesSettled for test/t4307-wait-for-images   // T3014: attachFiles for test/t3014-attach-wait

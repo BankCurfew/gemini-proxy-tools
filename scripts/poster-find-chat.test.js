@@ -36,11 +36,33 @@ test('no match = empty; an empty or blank query matches nothing (never "every ch
   assert.deepStrictEqual(match(ITEMS, '   '), []);
   assert.deepStrictEqual(match(ITEMS, ''), []);
 });
-test('find-chat without --title: usage, exit 1, before any browser work', () => {
+function cli(args) {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 't5346-'));
   fs.mkdirSync(path.join(home, '.oracle'));
-  const r = spawnSync(process.execPath, [POSTER, 'find-chat'], { env: { ...process.env, HOME: home }, encoding: 'utf8', timeout: 20000 });
-  assert.strictEqual(r.status, 1);
-  assert.match(r.stderr, /Usage: poster\.js find-chat --title/);
-  assert.doesNotMatch(r.stdout + r.stderr, /\[gate\]|\[connect\]|slot/i);
+  return spawnSync(process.execPath, [POSTER, ...args], { env: { ...process.env, HOME: home }, encoding: 'utf8', timeout: 20000 });
+}
+// security dceca0b4 MUST 1: a term under 3 characters is refused before any browser work ("a" matched 3/4 titles)
+for (const args of [['find-chat'], ['find-chat', '--title', 'a'], ['find-chat', '--title', ' t '], ['find-chat', '--title', 'ab']]) {
+  test(`${JSON.stringify(args.slice(1))}: usage, exit 1, before any browser work`, () => {
+    const r = cli(args);
+    assert.strictEqual(r.status, 1);
+    assert.match(r.stderr, /Usage: poster\.js find-chat --title/);
+    assert.doesNotMatch(r.stdout + r.stderr, /\[gate\]|\[connect\]|slot|Session/i);
+  });
+}
+// security dceca0b4 MUST 2: more than 20 matches = the count only, no title in the output
+const fmt = (hits, q) => run(`const p = require(${JSON.stringify(POSTER)}); process.stdout.write(JSON.stringify(p.formatMatches(${JSON.stringify(hits)}, ${JSON.stringify(q)}, "N chats read")));`);
+const many = (n) => Array.from({ length: n }, (_, i) => ({ id: `id${i}`, title: `secret chat title ${i}`, updated: '2026-12-01' }));
+test('21 matches: count only, exit 2, no title and no id printed', () => {
+  const out = fmt(many(21), 'chat');
+  assert.strictEqual(out.code, 2);
+  assert.strictEqual(out.lines.length, 1);
+  assert.match(out.lines[0], /^21 chats match "chat" \(more than 20\)/);
+  assert.doesNotMatch(out.lines.join('\n'), /secret|id\d/);
 });
+test('20 matches: all 20 listed (the cap is > 20), exit 0', () => {
+  const out = fmt(many(20), 'chat');
+  assert.strictEqual(out.code, 0);
+  assert.strictEqual(out.lines.filter(l => l.includes('secret chat title')).length, 20);
+});
+test('0 matches: exit 1', () => { assert.strictEqual(fmt([], 'zzz').code, 1); });
