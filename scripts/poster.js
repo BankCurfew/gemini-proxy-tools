@@ -1854,7 +1854,7 @@ async function findChat(page, q) {
   if (r.error) throw new Error(`find-chat: ${r.error} (nothing changed) · fix: check the ChatGPT login in the slot ${SLOT} window`);
   const hits = matchChats(r.items, q);
   const scope = `${r.items.length} chats read${r.total !== null && r.total > r.items.length ? ` of ${r.total} (newest first, cap ${FIND_CHAT_MAX})` : ''}`;
-  if (!hits.length) { console.log(`no chat title contains "${q}" · ${scope} · project chats are listed per project (project-files)`); return 1; }
+  if (!hits.length) { console.log(`no chat title contains "${q}" · ${scope} (the account's chat list; chats inside a Project were not checked to be in it)`); return 1; }
   for (const h of hits) console.log(`${h.id}  ${String(h.updated).slice(0, 10)}  ${h.title}  ${cfg.chatgpt_url}/c/${h.id}`);
   console.log(`${hits.length} match(es) · ${scope}`);
   return 0;

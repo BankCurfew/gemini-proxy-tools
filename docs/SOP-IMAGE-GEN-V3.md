@@ -71,6 +71,10 @@ node scripts/poster.js generate "ประกันชีวิต CI" --type pr
   - **Anything else** (docx, xlsx, zip …): refused, export it to md.
 - Runs in the poster's own L4 slot window, never แบงค์'s tabs. Name → project id fails closed on 0 or 2+ matches; every file is checked before the first upload (one bad file = nothing sent); a failure mid-run is reported by name and the files already done stay; each change is read back from the server.
 
+### Find a chat id by title (T5346, `find-chat`)
+
+- `node poster.js find-chat --title "<part of the title>"`: READ-ONLY. Reads the account's chat list (newest first, up to 1000) in the slot tab and prints only the matching chats (id · date · title · URL); exit 1 = no match. Nothing is opened, renamed or sent. Chats inside a Project were not checked to be in that list.
+
 ### Create a project / move a brand chat in (T4279, `create-project` / `move-chat`)
 
 - `node poster.js create-project --name "<name>" [--instructions-file <md>] [--dry-run]`: sidebar "Add new project" → name → Create. Idempotent by exact name (exists = nothing created); 2+ projects with that name = refused. Writes `projects.<name> = g-p-…` and prints the id. With `--instructions-file` it sets the instructions and reads them back.
