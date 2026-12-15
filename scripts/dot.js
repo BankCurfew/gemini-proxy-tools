@@ -15,7 +15,8 @@
 // 0700 quarantine, never run/opened/re-published (MQTT carries codes + paths, never the text).
 // Clicks: the composer's Send button, and Dot's own "Download <name>" FILE chips in OUR reply (T5030 receive: GET only, downloads
 // denied for this tab, Esc after). Never an approve / purchase / connect control; new ones are reported, not touched.
-// Exit codes: 0 ok · 1 error · 2 refused by a gate · 3 wrong page/account (nothing typed) · 4 sent, no reply in time · 75 busy
+// Exit codes: 0 ok · 1 error · 2 refused by a gate · 3 wrong page/account (nothing typed) · 4 sent, no reply in time (code TIMEOUT)
+// or a --want-file ask answered without the file (code NO_FILE, reply printed) · 75 busy
 'use strict';
 const fs = require('fs');
 const os = require('os');
@@ -312,6 +313,9 @@ async function waitReply(page, baseIds, cfg, text, wantFile = false, fileNames =
     else if (dots.length && !typing && !dots.some((m) => m.busy) && (!wantFile || dots.some((m) => m.imgs > 0 || m.files > 0)) && Date.now() - since >= quiet) return { ok: true, sent, ids: dots.map((m) => m.id) };
     await sleep(1000);
   }
+  // T5387 (15 Dec): a want_file ask that Dot ANSWERED without the file ("the export computer is offline") is NO_FILE, not TIMEOUT:
+  // the sender reads Dot's reason instead of suspecting the bridge. Same exit 4 (callers unchanged); no Dot message = TIMEOUT
+  if (sent && wantFile && dots.length) return { ok: false, code: 'NO_FILE', sent, ids: dots.map((m) => m.id) };
   return sent ? { ok: false, code: 'TIMEOUT', sent, ids: dots.map((m) => m.id) } : { ok: false, code: 'NOT_SENT', sent, ids: [] };
 }
 
@@ -463,7 +467,7 @@ async function runAsk(req, cfg, deps = {}) {
     if (req.want_file === true) setPending(cfg, id, !wr.ok && wr.sent ? (await messages(page)).filter((m) => m.dot).map((m) => m.id) : null);
     const after = await riskyButtons(page);
     const dir = G.stateDir(cfg, 'inbox', id);
-    const rep = wr.ids.length && (wr.ok || wr.code === 'TIMEOUT') ? await readReply(page, wr.ids, (cfg.max_file_mb || 20) * 1024 * 1024) : { text: '', imgs: [], links: 0 };
+    const rep = wr.ids.length && (wr.ok || wr.code === 'TIMEOUT' || wr.code === 'NO_FILE') ? await readReply(page, wr.ids, (cfg.max_file_mb || 20) * 1024 * 1024) : { text: '', imgs: [], links: 0 };
     // §3 quarantine: images by magic bytes, sha256, 0600; anything else dropped and counted
     const got = [], dropped = [];
     rep.imgs.forEach((im, i) => {
@@ -492,7 +496,7 @@ async function runAsk(req, cfg, deps = {}) {
     fs.writeFileSync(path.join(dir, 'result.json'), JSON.stringify(result, null, 1), { mode: 0o600 });
     // ledger: codes, sha and counts only — never the text, the reply or a path's content
     G.ledgerAppend(cfg, { ...base, code: result.code, reply_len: result.reply_len, inbound_hits: result.inbound_hits, files_in: got.map((g) => g.sha256.slice(0, 8)), risky_new: result.risky_new, nonget: nonGet.length, ...(wr.seen ? { seen: wr.seen } : {}) });
-    return { exit: wr.ok ? EXIT.OK : wr.code === 'TIMEOUT' ? EXIT.TIMEOUT : EXIT.ERROR, result };
+    return { exit: wr.ok ? EXIT.OK : wr.code === 'TIMEOUT' || wr.code === 'NO_FILE' ? EXIT.TIMEOUT : EXIT.ERROR, result };
   } finally {
     if (nonGet.length) try { fs.appendFileSync(path.join(G.stateDir(cfg), 'nonget.log'), `${new Date().toISOString()} ${id} ${nonGet.join(' | ')}\n`, { mode: 0o600 }); } catch {}
     if (w) await w.release().catch(() => {});
