@@ -362,11 +362,13 @@ test('T5030: --want-file waits past a silent promise until Dot posts the image �
   assert.ok(!fs.existsSync(path.join(cfg.state_dir, 'pending-file.json')), 'pending left after a delivered file');
 });
 
-test('T5030: --want-file with no file in time → TIMEOUT; the late file then stays OUT of the next ask (pending guard)', { skip }, async () => {
+test('T5030: --want-file with no file in time → NO_FILE (T5387: Dot answered, no file); the late file then stays OUT of the next ask (pending guard)', { skip }, async () => {
   clearPending();
   setScenario({ replies: ['I will send it soon.'] });
   const a = await ask('make a png of a blue circle please', { want_file: true, cfg: { reply_timeout_s: 6 } });
-  assert.strictEqual(a.result.code, 'TIMEOUT', JSON.stringify(a.result)); assert.strictEqual(a.exit, 4);
+  // T5387 (15 Dec): Dot said "the export computer is offline" twice and the sender saw TIMEOUT. A reply without the file is its own code
+  assert.strictEqual(a.result.code, 'NO_FILE', JSON.stringify(a.result)); assert.strictEqual(a.exit, 4);
+  assert.ok(a.result.reply_len > 0, 'NO_FILE must carry the reply'); assert.match(fs.readFileSync(a.result.reply_file, 'utf8'), /send it soon/);
   assert.ok(fs.existsSync(path.join(cfg.state_dir, 'pending-file.json')), 'no pending marker after a missed file');
   setScenario({ lateAtLoad: 4000, replies: ['answer to the next ask'] });
   const b = await ask('a text question after the missed file');
