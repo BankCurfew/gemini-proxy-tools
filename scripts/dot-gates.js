@@ -12,6 +12,7 @@ const os = require('os');
 const path = require('path');
 const crypto = require('crypto');
 const { spawnSync } = require('child_process');
+const zlib = require('zlib');
 
 const HOME = os.homedir();
 const CONFIG = process.env.DOT_CONFIG || path.join(__dirname, 'dot.config.json');
@@ -102,7 +103,8 @@ function inRoot(real, root) {
 // ---------- §1/§3 the scan: the real fleet scanner on a throwaway repo ----------
 // Pass = scanner rc 0 AND its summary says it scanned at least the files we wrote AND KNOWN_PII checked ≥1 commit.
 // Anything else = refuse (the scanner returns 0 on its own instrument failure, so rc 0 alone is not a pass).
-// Images cannot be read for text; their embedded strings (metadata, XMP) and their names are scanned. PDFs via pdftotext.
+// Images cannot be read for text; their metadata (T5463: parsed chunks/segments, compressed text inflated, pixel streams skipped)
+// and their names are scanned; an unparseable image falls back to printable runs of the whole file. PDFs via pdftotext.
 function scan({ text, files = [] }, cfg) {
   const work = fs.mkdtempSync(path.join(stateDir(cfg, 'scan'), 'r-'));
   try {
@@ -115,7 +117,7 @@ function scan({ text, files = [] }, cfg) {
         const r = spawnSync('pdftotext', ['-q', real, '-'], { encoding: 'utf8', timeout: 60000, maxBuffer: 64 << 20 });
         if (r.status !== 0) throw Object.assign(new Error('pdftotext failed'), { code: 'SCAN_UNTESTED' });
         parts.push([`f${i}.pdf.txt`, r.stdout || ' ']);
-      } else parts.push([`f${i}.strings.txt`, printableRuns(fs.readFileSync(real)) || ' ']);
+      } else { const buf = fs.readFileSync(real); parts.push([`f${i}.strings.txt`, (imageMeta(buf) ?? printableRuns(buf)) || ' ']); }
     });
     for (const [n, body] of parts) fs.writeFileSync(path.join(d, n), body);
     const git = (...a) => spawnSync('/usr/bin/git', ['-c', 'core.hooksPath=/dev/null', '-c', 'user.email=dot@local', '-c', 'user.name=dot', ...a], { cwd: work, encoding: 'utf8' });
@@ -141,6 +143,80 @@ function printableRuns(buf, min = 6) {
   for (const b of buf) { if (b >= 0x20 && b < 0x7f) cur += String.fromCharCode(b); else { if (cur.length >= min) out.push(cur); cur = ''; } }
   if (cur.length >= min) out.push(cur);
   return out.join('\n').slice(0, 2 << 20);
+}
+
+// T5463: scan an image's METADATA, not its pixel stream. printableRuns over IDAT / JPEG entropy / VP8 bytes matched a
+// KNOWN_PII value by chance (designer 17 Dec 07:19), and deflated text (PNG zTXt/iTXt/iCCP) was never a printable run.
+// Returns the text to scan, or null when the container does not parse (caller falls back to printableRuns of the whole file).
+// A compressed chunk that does not inflate, or inflates past the cap, refuses (SCAN_UNTESTED): text we cannot read is not clean.
+const META_INFLATE_CAP = 8 << 20;
+function textRuns(buf, min = 6) {   // UTF-8 aware (Thai names survive), controls and invalid bytes split runs
+  return buf.toString('utf8').split(/[\u0000-\u0008\u000e-\u001f\u007f�]+/).map((s) => s.trim()).filter((s) => s.length >= min).join('\n');
+}
+function inflateMeta(b) {
+  try { return zlib.inflateSync(b, { maxOutputLength: META_INFLATE_CAP }); }
+  catch { throw Object.assign(new Error('metadata does not inflate'), { code: 'SCAN_UNTESTED' }); }
+}
+function pngMeta(buf) {
+  const out = []; let p = 8;
+  while (p + 12 <= buf.length) {
+    const len = buf.readUInt32BE(p), type = buf.toString('latin1', p + 4, p + 8), end = p + 12 + len;
+    if (end > buf.length || !/^[A-Za-z]{4}$/.test(type)) return null;
+    const d = buf.subarray(p + 8, p + 8 + len); p = end;
+    if (type === 'IEND') { out.push(textRuns(buf.subarray(p))); return out.join('\n'); }
+    if (type === 'IDAT' || type === 'fdAT') continue;   // pixels
+    const z = d.indexOf(0);
+    if (type === 'tEXt') out.push(d.toString('latin1').replace(/\0/g, '\n'));
+    else if ((type === 'zTXt' || type === 'iCCP') && z >= 0) out.push(d.toString('latin1', 0, z), textRuns(inflateMeta(d.subarray(z + 2)), 1));
+    else if (type === 'iTXt' && z >= 0) {
+      const flag = d[z + 1], l = d.indexOf(0, z + 3), t = l < 0 ? -1 : d.indexOf(0, l + 1);
+      if (t < 0) return null;
+      const body = d.subarray(t + 1);
+      out.push(d.toString('latin1', 0, z), d.toString('utf8', z + 3, t).replace(/\0/g, '\n'), (flag ? inflateMeta(body) : body).toString('utf8'));
+    } else out.push(textRuns(d));
+  }
+  return null;   // no IEND
+}
+function jpegMeta(buf) {
+  const out = []; let p = 2;
+  while (p + 1 < buf.length) {
+    if (buf[p] !== 0xff) return null;
+    const m = buf[p + 1];
+    if (m === 0xff) { p++; continue; }   // fill byte
+    if (m === 0xd9) { out.push(textRuns(buf.subarray(p + 2))); return out.join('\n'); }
+    if ((m >= 0xd0 && m <= 0xd7) || m === 0x01) { p += 2; continue; }
+    if (p + 4 > buf.length) return null;
+    const end = p + 2 + buf.readUInt16BE(p + 2);
+    if (end > buf.length || end < p + 4) return null;
+    if ((m >= 0xe0 && m <= 0xef) || m === 0xfe) out.push(textRuns(buf.subarray(p + 4, end)));   // APPn (EXIF/XMP/ICC) + COM
+    p = end;
+    if (m === 0xda) {   // entropy-coded scan: skip to the next real marker (FF00 = stuffed byte, FFD0-D7 = restart)
+      while (p + 1 < buf.length && !(buf[p] === 0xff && buf[p + 1] !== 0 && !(buf[p + 1] >= 0xd0 && buf[p + 1] <= 0xd7))) p++;
+    }
+  }
+  return null;   // no EOI
+}
+function riffChunks(buf, p, stop, out) {
+  while (p + 8 <= stop) {
+    const type = buf.toString('latin1', p, p + 4), len = buf.readUInt32LE(p + 4), end = p + 8 + len;
+    if (end > stop || !/^[ -~]{4}$/.test(type)) return false;
+    const d = buf.subarray(p + 8, end); p = end + (len & 1);
+    if (type === 'VP8 ' || type === 'VP8L' || type === 'ALPH') continue;   // pixels
+    if (type === 'ANMF') { if (len < 16 || !riffChunks(buf, end - len + 16, end, out)) return false; continue; }
+    out.push(textRuns(d));
+  }
+  return p >= stop;
+}
+function webpMeta(buf) {
+  const stop = Math.min(8 + buf.readUInt32LE(4), buf.length), out = [];
+  if (!riffChunks(buf, 12, stop, out)) return null;
+  out.push(textRuns(buf.subarray(stop)));
+  return out.join('\n');
+}
+function imageMeta(buf) {
+  const kind = magicType(buf);
+  const t = kind === 'png' ? pngMeta(buf) : kind === 'jpg' ? jpegMeta(buf) : kind === 'webp' ? webpMeta(buf) : null;
+  return t === null ? null : t.slice(0, 2 << 20);
 }
 
 // ---------- §5 lock, hourly cap, ledger ----------
