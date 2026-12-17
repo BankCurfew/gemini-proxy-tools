@@ -58,6 +58,67 @@ test('scan: canary in an image\'s embedded strings refuses', () => {
   assert.strictEqual(G.scan({ text: 'image', files: [c] }, cfg).code, 'SCAN_HIT');
 });
 
+// T5463: real containers. Pixel streams are not text (designer 17 Dec: a KNOWN_PII value matched inside IDAT bytes);
+// compressed metadata is text (zTXt/iTXt deflate hid a canary from printable runs).
+const zlib = require('zlib');
+const CRC = Array.from({ length: 256 }, (_, n) => { let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1; return c >>> 0; });
+const crc32 = (b) => { let c = 0xffffffff; for (const x of b) c = CRC[(c ^ x) & 0xff] ^ (c >>> 8); return (c ^ 0xffffffff) >>> 0; };
+const chunk = (type, data) => {
+  const td = Buffer.concat([Buffer.from(type, 'latin1'), data]);
+  const len = Buffer.alloc(4); len.writeUInt32BE(data.length); const crc = Buffer.alloc(4); crc.writeUInt32BE(crc32(td));
+  return Buffer.concat([len, td, crc]);
+};
+const IHDR = chunk('IHDR', Buffer.from([0, 0, 0, 1, 0, 0, 0, 1, 8, 2, 0, 0, 0]));
+const realPng = (...mid) => Buffer.concat([PNG.subarray(0, 8), IHDR, ...mid, chunk('IEND', Buffer.alloc(0))]);
+const scanImg = (name, body) => {
+  const c = G.checkFile(put(name, body), cfg, 'dot-designer'); assert.ok(c.ok, c.code);
+  return G.scan({ text: 'image', files: [c] }, cfg);
+};
+
+test('scan T5463: canary bytes inside PNG pixel data (IDAT) do not refuse', () => {
+  const r = scanImg('t5463/idat.png', realPng(chunk('IDAT', Buffer.concat([Buffer.from([0x78, 0x9c, 0x01]), Buffer.from(canaryKey()), Buffer.from([0xff, 0x00])]))));
+  assert.strictEqual(r.ok, true, JSON.stringify(r));
+});
+test('scan T5463: canary in a PNG tEXt chunk refuses', () => {
+  assert.strictEqual(scanImg('t5463/text.png', realPng(chunk('tEXt', Buffer.from(`Comment\0${canaryKey()}`)))).code, 'SCAN_HIT');
+});
+test('scan T5463: canary in a compressed PNG zTXt chunk refuses', () => {
+  const z = Buffer.concat([Buffer.from('Comment\0\0'), zlib.deflateSync(Buffer.from(`brief ${canaryKey()} end`))]);
+  assert.strictEqual(scanImg('t5463/ztxt.png', realPng(chunk('zTXt', z))).code, 'SCAN_HIT');
+});
+test('scan T5463: canary in a compressed PNG iTXt chunk refuses', () => {
+  const z = Buffer.concat([Buffer.from('XML:com.adobe.xmp\0\x01\0en\0\0'), zlib.deflateSync(Buffer.from(`<x>${canaryKey()}</x>`))]);
+  assert.strictEqual(scanImg('t5463/itxt.png', realPng(chunk('iTXt', z))).code, 'SCAN_HIT');
+});
+test('scan T5463: a zTXt that does not inflate, or inflates past the cap, is UNTESTED (not clean)', () => {
+  assert.strictEqual(scanImg('t5463/zbad.png', realPng(chunk('zTXt', Buffer.from('Comment\0\0not deflate data')))).code, 'SCAN_UNTESTED');
+  const bomb = zlib.deflateSync(Buffer.alloc((8 << 20) + 1, 0x41));
+  assert.strictEqual(scanImg('t5463/zbomb.png', realPng(chunk('zTXt', Buffer.concat([Buffer.from('Comment\0\0'), bomb])))).code, 'SCAN_UNTESTED');
+});
+test('scan T5463: canary appended after PNG IEND refuses', () => {
+  assert.strictEqual(scanImg('t5463/tail.png', Buffer.concat([realPng(), Buffer.from(`\0${canaryKey()}\0`)])).code, 'SCAN_HIT');
+});
+test('scan T5463: canary in an unknown PNG ancillary chunk refuses', () => {
+  assert.strictEqual(scanImg('t5463/anc.png', realPng(chunk('prVt', Buffer.from(`x ${canaryKey()} y`)))).code, 'SCAN_HIT');
+});
+
+const seg = (m, data) => { const l = Buffer.alloc(2); l.writeUInt16BE(data.length + 2); return Buffer.concat([Buffer.from([0xff, m]), l, data]); };
+const jpeg = (meta, entropy) => Buffer.concat([Buffer.from([0xff, 0xd8]), meta, seg(0xda, Buffer.from([1, 1, 0, 0, 0x3f, 0])), entropy, Buffer.from([0xff, 0xd9])]);
+test('scan T5463: canary in JPEG entropy data does not refuse; in a COM segment it does', () => {
+  assert.strictEqual(scanImg('t5463/ent.jpg', jpeg(seg(0xe0, Buffer.from('JFIF\0\x01\x01')), Buffer.from(`\x12${canaryKey()}\x13`))).ok, true);
+  assert.strictEqual(scanImg('t5463/com.jpg', jpeg(seg(0xfe, Buffer.from(canaryKey())), Buffer.from([0x12, 0x13]))).code, 'SCAN_HIT');
+});
+
+const riff = (...chs) => {
+  const body = Buffer.concat(chs.map(([t, d]) => { const l = Buffer.alloc(4); l.writeUInt32LE(d.length); return Buffer.concat([Buffer.from(t, 'latin1'), l, d, d.length % 2 ? Buffer.alloc(1) : Buffer.alloc(0)]); }));
+  const l = Buffer.alloc(4); l.writeUInt32LE(body.length + 4);
+  return Buffer.concat([Buffer.from('RIFF'), l, Buffer.from('WEBP'), body]);
+};
+test('scan T5463: canary in WebP VP8 data does not refuse; in an EXIF chunk it does', () => {
+  assert.strictEqual(scanImg('t5463/vp8.webp', riff(['VP8 ', Buffer.from(`\x01${canaryKey()}\x02`)])).ok, true);
+  assert.strictEqual(scanImg('t5463/exif.webp', riff(['VP8 ', Buffer.from([1, 2])], ['EXIF', Buffer.from(`II*\0${canaryKey()}\0`)])).code, 'SCAN_HIT');
+});
+
 test('scan: a broken scanner is UNTESTED, never a pass', () => {
   const bad = path.join(TMP, 'fake-scan.sh'); fs.writeFileSync(bad, '#!/bin/bash\necho fine\nexit 0\n');
   const r = G.scan({ text: 'hello there' }, { ...cfg, scanner: bad });
