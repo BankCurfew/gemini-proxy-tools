@@ -151,7 +151,11 @@ function printableRuns(buf, min = 6) {
 // A compressed chunk that does not inflate, or inflates past the cap, refuses (SCAN_UNTESTED): text we cannot read is not clean.
 const META_INFLATE_CAP = 8 << 20;
 function textRuns(buf, min = 6) {   // UTF-8 aware (Thai names survive), controls and invalid bytes split runs
-  return buf.toString('utf8').split(/[\u0000-\u0008\u000e-\u001f\u007f�]+/).map((s) => s.trim()).filter((s) => s.length >= min).join('\n');
+  const runs = buf.toString('utf8').split(/[\u0000-\u0008\u000e-\u001f\u007f\ufffd]+/).map((s) => s.trim()).filter((s) => s.length >= min);
+  // security L1 (T5463): EXIF XP* tags and other Windows fields are UTF-16LE; read both byte alignments, ASCII + Thai only
+  const u16 = new RegExp(`[\\u0020-\\u007e\\u0e00-\\u0e7f]{${min},}`, 'g');
+  for (const off of [0, 1]) runs.push(...(buf.subarray(off, buf.length - ((buf.length - off) & 1)).toString('utf16le').match(u16) || []));
+  return runs.join('\n');
 }
 function inflateMeta(b) {
   try { return zlib.inflateSync(b, { maxOutputLength: META_INFLATE_CAP }); }

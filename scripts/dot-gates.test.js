@@ -98,6 +98,11 @@ test('scan T5463: a zTXt that does not inflate, or inflates past the cap, is UNT
 test('scan T5463: canary appended after PNG IEND refuses', () => {
   assert.strictEqual(scanImg('t5463/tail.png', Buffer.concat([realPng(), Buffer.from(`\0${canaryKey()}\0`)])).code, 'SCAN_HIT');
 });
+test('scan T5463 L1: canary in an EXIF XPComment (UTF-16LE) refuses', () => {
+  const exif = Buffer.concat([Buffer.from('MM\0*\0\0\0\x08'), Buffer.from(`\0${canaryKey()}\0`, 'utf16le')]);
+  assert.strictEqual(scanImg('t5463/xp.png', realPng(chunk('eXIf', exif))).code, 'SCAN_HIT');
+  assert.strictEqual(scanImg('t5463/xp.jpg', jpeg(seg(0xe1, Buffer.concat([Buffer.from('Exif\0\0'), exif])), Buffer.from([0x12, 0x13]))).code, 'SCAN_HIT');
+});
 test('scan T5463: canary in an unknown PNG ancillary chunk refuses', () => {
   assert.strictEqual(scanImg('t5463/anc.png', realPng(chunk('prVt', Buffer.from(`x ${canaryKey()} y`)))).code, 'SCAN_HIT');
 });
